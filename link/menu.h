@@ -10,7 +10,7 @@ typedef struct {
 
 typedef struct {
 	stim_entry item[STIM_MAX + 1]; // 0 = desktop
-	int count, selected, picture, motion, budget, setting, hz;
+	int count, selected, picture, motion, budget, setting, hz, fps_counter;
 	const char *host, *mode, *notice;
 } stim_library;
 
@@ -20,3 +20,7 @@ void ui_menu(const stim_library *lib, int page, float focus, float seconds);
 const char *ui_profile(int i);
 // Returns the new selection; one press moves by one row, L1/R1 by a page.
 int ui_move(int index, int delta, int count);
+// Cycles through frame-rate options valid for the console output (50 skips the 20->60 x3 mode).
+int ui_motion(int current, int delta, int hz);
+// Cycles through the rows shown in the picture panel (SD: profile, rate, limit, FPS counter; HD: profile, counter).
+int ui_setting_move(int current, int delta, int hz);

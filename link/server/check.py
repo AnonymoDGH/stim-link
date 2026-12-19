@@ -22,11 +22,11 @@ def catalogue(host, port):
         conn.close()
 
 
-def stream(host, port, size, profile, letterbox=False, frames=30, motion=0, budget=0):
+def stream(host, port, size, profile, letterbox=False, frames=30, motion=0, budget=0, counter=0):
     once = time.monotonic_ns() & 0xffffffff
-    tuned = motion or budget
+    tuned = motion or budget or counter
     key = f"{once:08x}" if tuned else str(once)
-    option = f"p{profile}{motion}{budget}" if tuned else f"q{profile}"
+    option = f"p{profile}{motion}{budget + 4 * counter}" if tuned else f"q{profile}"
     request = (f"fast 1000 play {key} {size}"
                f"{' l' if letterbox else ''} {option} k10\n").encode()
     if len(request) >= 44:
@@ -96,6 +96,9 @@ if __name__ == "__main__":
             stream(opts.host,opts.port,"640x448",i)
         stream(opts.host,opts.port,"640x448",3,motion=1)
         stream(opts.host,opts.port,"640x448",5,motion=2,budget=1)
+        stream(opts.host,opts.port,"640x448",5,motion=3,counter=1)
+        stream(opts.host,opts.port,"640x448",6,motion=4,counter=1)
         stream(opts.host,opts.port,"640x512",2,True)
         stream(opts.host,opts.port,"640x512",6,True,motion=2,budget=2)
         stream(opts.host,opts.port,"1280x720",1)
+        stream(opts.host,opts.port,"1280x720",1,counter=1)

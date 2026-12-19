@@ -28,9 +28,11 @@ def main():
         copy(file.relative_to(ROOT))
     for file in (ROOT/"link/tools/fonts").glob("*OFL.txt"):
         copy(file.relative_to(ROOT))
+    copy("link/tools/fonts/IBMPlexMono-Medium.ttf")
     copy("dist/link.elf","PS2/APPS/StimLink/link.elf")
     copy("link/title.cfg","PS2/APPS/StimLink/title.cfg")
-    for img in ("menu-sd","imagen","patron","inicio","mosaico-sd","ritmo-sd"):
+    for img in ("menu-sd","imagen","patron","inicio","mosaico-sd","ritmo-sd",
+                "ritmo-x3","ritmo-x3-sd","ritmo-selectiva","ritmo-selectiva-sd","contador","contador-sd"):
         copy(f"dist/{img}.png",f"preview/{img}.png")
     subprocess.run(["gcc","-O2","-Wall","-static","-Wl,--no-insert-timestamp","-o",APP/"nuld-av/tools/psvpack.exe",
                     ROOT/"nuld-av/tools/psvpack.c"],check=True)

@@ -539,7 +539,7 @@ def main():
         vv = argparse.Namespace(**vars(v))
         vv.picture = a.picture
         vv.size, vv.letterbox = (1280, 720), False
-        motion = budget = 0
+        motion = budget = counter = 0
         pace = None
         for tok in what.split()[1:]:
             m = re.fullmatch(r"(\d+)x(\d+)", tok)
@@ -550,10 +550,13 @@ def main():
             elif re.fullmatch(r"k[0-9]{1,2}", tok) and 5 <= int(tok[1:]) <= 25:
                 # Leave bandwidth for PS2V overhead, audio, retries and pad traffic.
                 pace = int(tok[1:])
-            elif re.fullmatch(r"p[0-6][0-2][0-3]", tok):
-                # Compact RPC option: preset, timing and bitrate. p000 keeps host settings.
+            elif re.fullmatch(r"p[0-6][0-4][0-7]", tok):
+                # Compact RPC option: preset, motion (0 normal, 1 direct, 2 blend x2,
+                # 3 blend x3 NTSC, 4 selective x2), budget 0..3 in the low two bits of
+                # the last digit and the FPS-counter flag in bit 2. p000 keeps host settings.
                 vv.picture = PICTURES.get("q" + tok[1], a.picture)
-                motion, budget = int(tok[2]), int(tok[3])
+                motion, rest_bits = int(tok[2]), int(tok[3])
+                budget, counter = rest_bits & 3, rest_bits >> 2
             elif tok in PICTURES:
                 vv.picture = PICTURES[tok]
             elif tok == "l":
@@ -563,18 +566,39 @@ def main():
         base = 25 if vv.size == (640, 512) else 30
         vv.fps = getattr(v, "fps", None) or base
         vv.interpolate = False
+        vv.interp_step = 2
+        vv.scene = 7.0
+        vv.budget = budget
         vv.boost = sd and budget == 1
-        if sd and motion and not getattr(v, "fps", None):
-            vv.fps = 2 * base
-            vv.interpolate = motion == 2
+        vv.overlay = bool(counter) or bool(getattr(v, "fps_counter", False))
+        fixed = getattr(v, "fps", None)
+        if sd and motion and not fixed:
+            if motion == 1:
+                vv.fps = 2 * base
+            elif motion in (2, 4):
+                vv.fps = 2 * base
+                vv.interpolate = True
+                if motion == 4:
+                    vv.scene = 3.0
+            elif motion == 3 and base == 30:
+                vv.fps = 2 * base  # 60 output, 20 real captures per second
+                vv.interpolate = True
+                vv.interp_step = 3
         if pace:
             vv.rate = min(vv.rate, pace * (620_000 if vv.boost else 550_000))
         if sd and budget >= 2:
             vv.rate = min(vv.rate, 4_500_000 if budget == 2 else 3_500_000)
         if a.no_letterbox:
             vv.letterbox = False
+        tag = ""
+        if vv.interpolate:
+            tag = f" (temporal x{vv.interp_step}{", selective" if motion == 4 else ""})"
+        elif sd and motion == 1 and not fixed:
+            tag = " (direct capture)"
+        if vv.overlay:
+            tag += " + FPS counter"
         print(f"link: video {vv.size[0]}x{vv.size[1]}{' letterbox' if vv.letterbox else ''} {vv.picture} "
-              f"{vv.fps} fps{' (temporal x2)' if vv.interpolate else ''}", flush=True)
+              f"{vv.fps} fps{tag}", flush=True)
         return livesrv.Live(vv)
 
     fastsrv.serve(a.port, make_live, "link video", allowed_ip=a.client)

@@ -79,16 +79,16 @@ int nav_net_open_size(unsigned int ip, int port, int kbs, int w, int h, int lett
 
 int nav_net_open_profile(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, nav_source *src)
 {
-	return nav_net_open_tuned(ip,port,kbs,w,h,letterbox,preset,0,0,src);
+	return nav_net_open_tuned(ip,port,kbs,w,h,letterbox,preset,0,0,0,src);
 }
 
-int nav_net_open_tuned(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, int motion, int budget, nav_source *src)
+int nav_net_open_tuned(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, int motion, int budget, int counter, nav_source *src)
 {
 	char req[44];
 	u32 once;
 	__asm__ volatile("mfc0 %0, $9" : "=r"(once));
 	if (w <= 0 || h <= 0) w = 1280, h = 720;
-	if (!stim_request(req, sizeof req, kbs, once, w, h, letterbox, preset, motion, budget)) return -2;
+	if (!stim_request(req, sizeof req, kbs, once, w, h, letterbox, preset, motion, budget, counter)) return -2;
 	return start(ip, port, req, "play\n", src);
 }
 

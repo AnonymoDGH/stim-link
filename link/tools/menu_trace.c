@@ -70,8 +70,12 @@ static void dump(const char *name,const void *p,size_t size)
 
 int main(int argc,char **argv)
 {
-	assert(argc==5 || argc==9);
+	assert(argc==5 || argc==10);
 	assert(ui_move(0,-1,1)==0 && ui_move(0,1,1)==0);
+	assert(ui_motion(2,1,50)==4 && ui_motion(4,1,50)==0 && ui_motion(0,-1,50)==4);
+	assert(ui_motion(2,1,60)==3 && ui_motion(4,1,60)==0 && ui_motion(0,-1,60)==4 && ui_motion(3,-1,60)==2);
+	assert(ui_setting_move(0,1,60)==1 && ui_setting_move(2,1,60)==3 && ui_setting_move(3,1,60)==0);
+	assert(ui_setting_move(0,1,0)==3 && ui_setting_move(3,1,0)==0 && ui_setting_move(0,-1,0)==3);
 	assert(ui_move(2,5,6)==5 && ui_move(5,-5,6)==0);
 	assert(ui_move(1,1,25)==2 && ui_move(24,1,25)==24);
 	// Reproduce the exact allocations of gfx_init in this build.
@@ -92,8 +96,8 @@ int main(int argc,char **argv)
 		.count=6,.selected=atoi(argv[1]),.picture=atoi(argv[3]),.host="192.168.10.1",.mode="480i"};
 	if (lang_en) strcpy(l.item[0].name,"Desktop");
 	int page=atoi(argv[2]);
-	if (argc==9) {
-		l.setting=atoi(argv[5]); l.motion=atoi(argv[6]); l.budget=atoi(argv[7]); l.hz=atoi(argv[8]);
+	if (argc==10) {
+		l.setting=atoi(argv[5]); l.motion=atoi(argv[6]); l.budget=atoi(argv[7]); l.hz=atoi(argv[8]); l.fps_counter=atoi(argv[9]);
 		l.mode=l.hz==50?"576i":l.hz==60?"480i":"720p";
 	}
 	if (page==4) ui_loading(1.25,"Conectando a la red...\nTV: 480i (SD NTSC 16:9)");

@@ -58,8 +58,9 @@ int nav_net_open(unsigned int ip, int port, int kbs, nav_source *src);
 int nav_net_open_size(unsigned int ip, int port, int kbs, int w, int h, int letterbox, nav_source *src);
 // Optional Stim Link preset, 0 = host default, 1..4 = balanced, detail, smooth, classic.
 int nav_net_open_profile(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, nav_source *src);
-// tuning: preset 0..6, motion 0 normal / 1 native / 2 blended; budget 0 auto / 1 boost / 2 stable / 3 light.
-int nav_net_open_tuned(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, int motion, int budget, nav_source *src);
+// tuning: preset 0..6; motion 0 normal / 1 direct / 2 blend x2 / 3 blend x3 (NTSC 20->60) / 4 selective x2;
+// budget 0 auto / 1 boost / 2 stable / 3 light. counter 1 overlays total and generated FPS.
+int nav_net_open_tuned(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, int motion, int budget, int counter, nav_source *src);
 // Any TCP server through netring.irx: connects, sends req (at most 43 characters, not starting with 'f') and gives
 // what comes until the server closes. For the small things a program fetches around a stream, an HTTP/1.0 GET for
 // one, without a second network stack on the EE. One stream at a time: this or nav_net_open.

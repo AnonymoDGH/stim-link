@@ -11,9 +11,11 @@ usage: python tools/livesrv.py [--picture balanced] [--rate 12M] [--fps 30] [--t
 """
 import argparse
 import collections
+import os
 import socket
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -61,8 +63,9 @@ PICTURES = ("balanced", "detail", "smooth", "classic", "composite", "adaptive")
 
 
 def capture_fps(a):
-    """A generated stream has two output samples for every captured frame."""
-    return a.fps // 2 if getattr(a, "interpolate", False) else a.fps
+    """Real capture rate for blended output: x2 asks for half, x3 for a third."""
+    step = getattr(a, "interp_step", 2)
+    return a.fps // step if getattr(a, "interpolate", False) else a.fps
 
 
 def parse_rate(value):
@@ -79,6 +82,29 @@ def parse_rate(value):
     raise argparse.ArgumentTypeError("expected a video rate from 0.5M to 100M, e.g. 5M or 4500k")
 
 
+OSD_FONT = Path(__file__).resolve().parents[2] / "link/tools/fonts/IBMPlexMono-Medium.ttf"
+
+
+def overlay_label(a):
+    """Initial/fallback caption: output rate and how many of those pictures are generated."""
+    generated = a.fps - capture_fps(a) if getattr(a, "interpolate", False) else 0
+    return f"{a.fps:.1f} FPS  +{generated:.1f} gen"
+
+
+def overlay_filter(a, width):
+    """FFmpeg drawtext options for the optional in-stream FPS caption (ASCII-safe paths)."""
+    source = getattr(a, "fps_text", None)
+    if not source or not OSD_FONT.is_file():
+        raise ValueError("FPS counter needs a caption file and the bundled IBM Plex Mono font")
+    def escape(path):
+        return str(path).replace("\\", "/").replace(":", "\\:")
+    # Keep the text clear of the overscan edge. Letterboxed SD puts it in the top black bar.
+    size = 28 if width >= 1280 else 18
+    return (f"drawtext=fontfile='{escape(OSD_FONT)}':textfile='{escape(source)}':reload=1:"
+            f"fontsize={size}:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=5:"
+            "x=w-tw-24:y=24")
+
+
 def video_rate(a, width):
     # MPEG-2 budget, before PS2V side data (~6%), MP2, UDP overhead, feedback and retries.
     # Leave room for bursts on 10 Mbit/s half duplex in SD. HD assumes the 2600 KiB/s fast path.
@@ -90,6 +116,7 @@ def video_rate(a, width):
 def video_options(a, size, letterbox):
     """Return (use D3D11 surfaces, filter chain, encoder arguments) for a BGRA capture."""
     picture = getattr(a, "picture", "balanced")
+    overlay = bool(getattr(a, "overlay", False))
     w, h = size
     ch = h * 3 // 4 if letterbox else h
     qsv = getattr(a, "encoder", "mpeg2video") == "mpeg2_qsv"
@@ -113,10 +140,12 @@ def video_options(a, size, letterbox):
     # On the HD 520 the VPP downscale to SD lost fine grid lines even in HQ mode.
     # Keep the zero-copy path for HD, and for smooth / classic on CPU-bound PCs.
     use_vpp = picture in ("smooth", "classic") or (picture == "balanced" and w == 1280)
-    interpolate = getattr(a, "interpolate", False)
-    if interpolate and (w != 640 or a.fps not in (50, 60)):
-        raise ValueError("temporal interpolation requires SD at 50 or 60 Hz")
-    if qsv and getattr(a, "grab", "gdigrab") == "ddagrab" and not letterbox and use_vpp and not interpolate:
+    interpolate = bool(getattr(a, "interpolate", False))
+    interp_step = getattr(a, "interp_step", 2)
+    if interpolate and (w != 640 or a.fps not in (50, 60) or interp_step not in (2, 3)
+                        or a.fps % interp_step):
+        raise ValueError("temporal interpolation requires SD at 50 or 60 Hz, in 2x or 3x")
+    if qsv and getattr(a, "grab", "gdigrab") == "ddagrab" and not letterbox and use_vpp and not interpolate and not overlay:
         # No readback. Without explicit RGB input, HD 520 VPP produced 601 even with out_color_matrix;
         # forcing PC range here also compressed the levels twice (black 29, white 218).
         mode = {"balanced": "hq", "smooth": "low_power", "classic": "auto"}[picture]
@@ -146,9 +175,16 @@ def video_options(a, size, letterbox):
         # CAS only on luma: sharpening Cb/Cr accentuates colour bleed on composite.
         vf += ",cas=strength=0.28:planes=1,limiter=16:235:1"
     if interpolate:
-        # This filter works on progressive PC frames, before PS2 interlacing. The
-        # 2x midpoint uses a temporal blend except across detected scene changes.
-        vf += f",framerate=fps={a.fps}:scene=7:flags=scd"
+        # Progressive PC frames, before PS2 interlacing: x2 creates the midpoint,
+        # x3 also the third points (20 -> 60). Lower scene values exclude more
+        # abrupt luma changes from blending at the expense of some judder there.
+        scene = getattr(a, "scene", 7)
+        if not 0 < scene <= 100:
+            raise ValueError("scene threshold must be above 0 and at most 100")
+        vf += f",framerate=fps={a.fps}:scene={scene:g}:flags=scd"
+    if overlay:
+        # After frame generation (so the caption itself is not blended or ghosted), before padding.
+        vf += "," + overlay_filter(a, w)
     if letterbox:
         vf += f",pad={w}:{h}:0:{h // 8}:black"
     if qsv:
@@ -168,7 +204,8 @@ class Live:
         sz = getattr(a, "size", None) or (1280, 720)
         self.size = (int(sz[0]), int(sz[1]))
         self.letterbox = bool(getattr(a, "letterbox", False)) and self.size[0] < 1280
-        print(f"live: {getattr(a, 'picture', 'balanced')}, {a.fps} fps, "
+        capture = f", captured at {capture_fps(a)} fps" if getattr(a, "interpolate", False) else ""
+        print(f"live: {getattr(a, 'picture', 'balanced')}, {a.fps} fps{capture}, "
               f"video budget {video_rate(a, self.size[0]) / 1e6:g} Mbit/s", flush=True)
         if HIGH:
             import ctypes
@@ -195,11 +232,55 @@ class Live:
         self.t0 = self.last = time.time()
         self.ffmpeg = self.pack = None
         self.vgap, self.agap, self.alast = [], [], 0  # s between pictures / sound frames since the last line (watch)
+        self.fps_text = None
+        self.fps_thread = None
+        if getattr(a, "overlay", False):
+            if OSD_FONT.is_file():
+                self.fps_text = str(Path(tempfile.gettempdir()) / f"stim-fps-{os.getpid()}-{id(self):x}.txt")
+                Path(self.fps_text).write_text(overlay_label(a), encoding="ascii")
+                a.fps_text = self.fps_text
+                self.fps_thread = threading.Thread(target=self.fps_status, daemon=True)
+                self.fps_thread.start()
+            else:
+                a.overlay = False
+                print("live: FPS counter off (missing link/tools/fonts/IBMPlexMono-Medium.ttf)", flush=True)
         threading.Thread(target=self.reader, daemon=True).start()
         threading.Thread(target=self.watch, daemon=True).start()
         if self.audio:
             threading.Thread(target=self.audio_reader, daemon=True).start()
             threading.Thread(target=audio_feed, args=(self,), daemon=True).start()
+
+    def fps_status(self):
+        """Rewrite the caption twice a second from pictures actually produced by the pipeline.
+        Generated FPS is the interpolated share: 1/2 for x2, 2/3 for x3, none without generation.
+        The trailing blank alternates so drawtext reloads even on filesystems with one-second mtime.
+        """
+        step = getattr(self.a, "interp_step", 2)
+        generated_share = (1.0 - 1.0 / step) if getattr(self.a, "interpolate", False) else 0.0
+        rate = float(self.a.fps)
+        last_t, last_made, pad, started = time.monotonic(), self.made, False, False
+        while not self.closed:
+            time.sleep(0.5)
+            if self.closed:
+                break
+            now, made = time.monotonic(), self.made
+            dt, dm = now - last_t, made - last_made
+            last_t, last_made = now, made
+            if not started:
+                if not dm:
+                    continue
+                started = True
+            if dt > 0:
+                # Short exponential average keeps the number readable at 50/60 Hz.
+                rate += 0.35 * (dm / dt - rate)
+            text = f"{rate:.1f} FPS  +{rate * generated_share:.1f} gen" + (" " if pad else "")
+            pad = not pad
+            tmp = self.fps_text + ".tmp"
+            try:
+                Path(tmp).write_text(text, encoding="ascii")
+                os.replace(tmp, self.fps_text)
+            except OSError:
+                pass
 
     def spawn(self):
         a = self.a
@@ -341,6 +422,10 @@ class Live:
         if self.audio:
             self.affmpeg.kill()
             self.asock.close()
+        if self.fps_thread:
+            self.fps_thread.join(timeout=1.5)
+        if self.fps_text:
+            Path(self.fps_text).unlink(missing_ok=True)
 
 
 def add_args(ap):
@@ -356,6 +441,7 @@ def add_args(ap):
                     help="mpeg2_qsv: Intel Quick Sync, when a game needs the CPU")
     ap.add_argument("--audio", action="store_true", help="what Windows plays, as MP2 (pip install soundcard numpy)")
     ap.add_argument("--audio-rate", default="192k")
+    ap.add_argument("--fps-counter", action="store_true", help="burn total and generated FPS into the picture")
 
 
 def main():

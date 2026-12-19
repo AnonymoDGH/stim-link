@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/AnonymoDGH/stim-link/releases/tag/preview-2006eef"><strong>Descargar para Windows y PS2</strong></a>
+  <a href="https://github.com/AnonymoDGH/stim-link/releases"><strong>Descargar para Windows y PS2</strong></a>
   &nbsp; · &nbsp; <a href="#instalación">Instalación</a>
   &nbsp; · &nbsp; <a href="#mando">Mando</a>
   &nbsp; · &nbsp; <a href="#imagen">Imagen</a>
@@ -20,8 +20,10 @@ Pulsa **SELECT** para alternar entre lista y mosaico. Elige un juego con la cruc
 | Biblioteca · Vista de lista | Mosaico · Seis entradas por página |
 | :---: | :---: |
 | [![Lista de juegos con la portada del escritorio](docs/readme/menu.png)](docs/readme/menu.png) | [![Mosaico con Roblox Player seleccionado](docs/readme/mosaico.png)](docs/readme/mosaico.png) |
-| **Cuadrado · Perfil de imagen** | **Cuadrado · Fotogramas por segundo** |
-| [![Perfil Compuesto para el cable de vídeo amarillo](docs/readme/imagen.png)](docs/readme/imagen.png) | [![Ajuste experimental de interpolación a 60 fps](docs/readme/ritmo.png)](docs/readme/ritmo.png) |
+| **Cuadrado · Perfil de imagen** | **Cuadrado · Interpolación x2** |
+| [![Perfil Compuesto para el cable de vídeo amarillo](docs/readme/imagen.png)](docs/readme/imagen.png) | [![Ajuste experimental de interpolación x2 a 60 fps](docs/readme/ritmo.png)](docs/readme/ritmo.png) |
+| **Cuadrado · Interpolación x3** | **Cuadrado · Contador de FPS** |
+| [![Interpolación x3: captura a 20 fps y genera dos cuadros por cada uno real](docs/readme/ritmo-x3.png)](docs/readme/ritmo-x3.png) | [![Contador de FPS activado en el panel de imagen](docs/readme/contador.png)](docs/readme/contador.png) |
 | **Inicio · Conexión al PC** | **Triángulo · Prueba de TV** |
 | [![Conexión de red con salida 480i NTSC en formato 16:9](docs/readme/inicio.png)](docs/readme/inicio.png) | [![Patrón de ajuste con marco, círculo, barras de color y escala de grises](docs/readme/patron.png)](docs/readme/patron.png) |
 
@@ -29,7 +31,7 @@ Pulsa **SELECT** para alternar entre lista y mosaico. Elige un juego con la cruc
 
 ## Instalación
 
-Descarga **Stim-Link.zip** de la [versión de prueba](https://github.com/AnonymoDGH/stim-link/releases/tag/preview-2006eef) y descomprímelo en el PC.
+Descarga **Stim-Link.zip** de la [última versión de prueba](https://github.com/AnonymoDGH/stim-link/releases) y descomprímelo en el PC.
 
 1. Usa una red de confianza. El ejemplo de cable directo usa PC `192.168.10.1` y PS2 `192.168.10.2`, máscara `255.255.255.0`. El protocolo no cifra ni autentica la sesión. No expongas los puertos a Internet.
 2. En el PC necesitas Python 3, FFmpeg en PATH, ViGEmBus para el mando y `python -m pip install vgamepad soundcard numpy pillow`. El paquete incluye `psvpack.exe`. Para esta configuración, abre **Iniciar.bat** una sola vez. Usa TCP y UDP 8099 y UDP 8098. El lanzador solo admite la IP de la PS2 del ejemplo. Para otra, ejecuta `Iniciar.bat --client DIRECCION_DE_LA_PS2`.
@@ -65,9 +67,19 @@ Windows reconoce el DualShock 2 como un mando de Xbox 360. En juego: Cruz = A, C
 
 **Para vídeo compuesto NTSC**, empieza por Compuesto, Normal 30 y Auto. Compara con Adaptativo a la misma cadencia si el texto se ve blando. La entrada amarilla sigue recibiendo 480i aunque la TV pueda mostrar 720p. El blanco y el rojo son de audio. Para 720p se necesita una ruta de vídeo compatible desde la PS2, por ejemplo un cable de componentes YPbPr conectado a una entrada que acepte ese modo.
 
-En SD, la segunda fila permite elegir **Normal** (30 NTSC o 25 PAL), **Captura directa** (objetivo de 60 o 50 muestras por segundo) o **Interpolación** (30→60 o 25→50 en el PC). Los dos últimos modos son experimentales. La salida sigue entrelazada, con un campo por muestra a la cadencia alta. La interpolación usa [framerate de FFmpeg](https://ffmpeg.org/ffmpeg-filters.html#framerate) para mezclar imágenes consecutivas y detectar cortes de escena. No emplea IA ni DLSS. Puede añadir estelas, latencia y más compresión por cuadro. La captura directa depende de los recursos disponibles y de la cadencia del juego. Si el servidor fija `--fps`, prevalece el valor del PC.
+En SD, la segunda fila elige el ritmo de imagen. Los modos con generación son experimentales:
 
-En la tercera fila, **Auto** limita el vídeo SD a 5,5 Mbit/s; **6,2** permite probar más detalle si la red lo sostiene. **4,5** y **3,5** dejan más margen para los reenvíos. El tope real también depende de `--rate` y del ritmo de red. Se aplica con Cruz y se descartan los cambios con Círculo. En HD solo se ajusta el perfil. Actualiza juntos el servidor y el ELF.
+- **Normal**: 30 imágenes reales por segundo en NTSC o 25 en PAL, sin generación.
+- **Captura directa**: pide al PC 60 (NTSC) o 50 (PAL) imágenes reales por segundo. Depende de los recursos disponibles y de la cadencia del juego.
+- **Interpolación x2**: captura 30 o 25 imágenes y mezcla cada pareja para crear el intermedio, hasta 60 o 50. Puede dejar estelas y añadir retardo.
+- **Interpolación x3**: solo en NTSC a 60 Hz. Captura 20 imágenes reales y genera dos intermedias por cada una: 60 imágenes de salida, 20 reales y 40 generadas. Deja más margen de captura al PC. No aparece en PAL de 50 Hz.
+- **Selectiva x2**: como x2, pero con un umbral de escena más bajo (3 en vez de 7). Ante cambios bruscos de luminancia, como flashes o cortes, prefiere repetir la imagen real en lugar de mezclarla; reduce estelas en esos cambios a costa de algo de tirón.
+
+La generación usa [framerate de FFmpeg](https://ffmpeg.org/ffmpeg-filters.html#framerate): mezcla imágenes consecutivas y detecta cortes, pero no sigue el movimiento de los objetos. No es IA, DLSS ni interpolación por compensación de movimiento. La salida sigue entrelazada, con un campo por imagen a la cadencia alta. Más imágenes por segundo dejan menos bits por cuadro. Si el servidor fija `--fps`, prevalece ese valor y se desactivan los modos de generación pedidos por el menú.
+
+En la tercera fila, **Auto** limita el vídeo SD a 5,5 Mbit/s; **6,2** permite probar más detalle si la red lo sostiene. **4,5** y **3,5** dejan más margen para los reenvíos. El tope real también depende de `--rate` y del ritmo de red. Se aplica con Cruz y se descartan los cambios con Círculo. En HD se muestran el perfil y el contador. Actualiza juntos el servidor y el ELF: el menú compacta perfil, ritmo, límite y contador en la misma petición.
+
+En SD, la cuarta fila es **Contador FPS**; en HD, la segunda. Con izquierda y derecha se elige Oculto o Visible; se aplica con Cruz. El contador superpone arriba a la derecha algo como `60.0 FPS  +30.0 gen`: la primera cifra es la cadencia real de imágenes que está produciendo el servidor del PC y la segunda, cuántas son generadas (la mitad en x2, dos tercios en x3 y ninguna sin generación). Se dibuja después de interpolar para que el texto no herede estelas. Es un texto incrustado en el vídeo, no un OSD del GS: no mide los campos de la TV ni las pérdidas de red en la PS2, y en HD puede forzar la ruta de CPU. Con `--fps-counter` en el servidor se activa aunque el ELF no lo pida. En Selectiva, las posiciones intermedias que caen en un corte se muestran como repetición, pero se cuentan como generadas porque ocupan un tiempo interpolado.
 
 El juego y la TV se benefician del modo Juego y del zoom desactivado. Si el círculo del patrón queda ovalado, revisa el formato de la TV y `aspecto`. Para leer texto en SD suele ayudar aumentar la interfaz dentro del juego.
 
@@ -81,7 +93,7 @@ La PS2 no tiene EDID: se usa el ajuste de salida y pantalla de la consola y la r
 
 `[video] modo = auto | sd | 480i | 576i | 720p`. Para 720p necesitas componentes o adaptador compatible y una TV que acepte la señal. Si la pantalla queda negra con componentes, prueba a forzar SD. `aspecto = auto | 16:9 | 4:3` controla el formato SD: 16:9 anamórfico o bandas para 4:3. `--no-letterbox` ignora la indicación de bandas de un cliente antiguo. `[ui] idioma = es | en`, `fondo_pc = 1` usa el fondo del escritorio como portada. `[link] directo = 1` salta el menú al arrancar.
 
-El enlace de 10 Mbit/s usa un ritmo de transporte de 1000 KiB/s. Cuando NetMan desconoce la velocidad, se asumen 1000 KiB/s para SD y 2600 para HD. A 100 Mbit/s se usan 2600. `kbs = 0` selecciona esta política; manualmente admite 500–3000. El servidor limita el vídeo según el ritmo anunciado por el ELF y reserva margen para audio, datos PS2V y reenvíos. Límite MPEG-2: 5,5 Mbit/s en SD (6,2 opcional) y 16 en HD (12 por defecto en HD), antes de reducirlo por red. No equivale al caudal total. Si hay cortes en la red directa, prueba `Iniciar.bat --rate 4M`. Sin Intel Quick Sync: `Iniciar.bat --grab gdigrab --encoder mpeg2video`. Otras opciones: `--fps 24|25|30`, `--no-audio`, `--picture balanced|detail|smooth|classic|composite|adaptive`.
+El enlace de 10 Mbit/s usa un ritmo de transporte de 1000 KiB/s. Cuando NetMan desconoce la velocidad, se asumen 1000 KiB/s para SD y 2600 para HD. A 100 Mbit/s se usan 2600. `kbs = 0` selecciona esta política; manualmente admite 500–3000. El servidor limita el vídeo según el ritmo anunciado por el ELF y reserva margen para audio, datos PS2V y reenvíos. Límite MPEG-2: 5,5 Mbit/s en SD (6,2 opcional) y 16 en HD (12 por defecto en HD), antes de reducirlo por red. No equivale al caudal total. Si hay cortes en la red directa, prueba `Iniciar.bat --rate 4M`. Sin Intel Quick Sync: `Iniciar.bat --grab gdigrab --encoder mpeg2video`. Otras opciones: `--fps 24|25|30`, `--no-audio`, `--fps-counter`, `--picture balanced|detail|smooth|classic|composite|adaptive`.
 
 ## Cambios y comprobaciones
 

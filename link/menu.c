@@ -297,9 +297,44 @@ static void library(const stim_library *l, float focus)
 
 static const char *motion_name(int i)
 {
-	if (i==1) return L("Captura directa","Direct capture");
-	if (i==2) return L("Interpolación","Interpolation");
-	return L("Normal","Normal");
+	switch (i) {
+		case 1: return L("Captura directa","Direct capture");
+		case 2: return L("Interpolación x2","Blend x2");
+		case 3: return L("Interpolación x3","Blend x3");
+		case 4: return L("Selectiva x2","Selective x2");
+		default: return L("Normal","Normal");
+	}
+}
+
+int ui_motion(int current, int delta, int hz)
+{
+	static const int ntsc[] = {0, 1, 2, 3, 4}, pal[] = {0, 1, 2, 4};
+	const int *modes = hz == 50 ? pal : ntsc;
+	int n = hz == 50 ? 4 : 5, at = 0;
+	for (int i = 0; i < n; i++) if (modes[i] == current) at = i;
+	at = (at + delta + n) % n;
+	return modes[at];
+}
+
+static const char *motion_note(int i)
+{
+	switch (i) {
+		case 1: return L("Captura directa.\nMás fluidez si el PC\nsigue el ritmo.", "Direct capture.\nSmoother if the PC\ncan keep up.");
+		case 2: return L("Mezcla cada pareja.\nPuede dejar estelas\ny añadir retardo.", "Blends each pair.\nMay leave ghosting\nand add latency.");
+		case 3: return L("Captura a 20 fps.\nGenera dos cuadros\npor cada uno real.", "Captures at 20 fps.\nGenerates two frames\nfor every real one.");
+		case 4: return L("Evita mezclar en\ncambios bruscos.\nMenos estelas.", "Skips blending on\nabrupt changes.\nLess ghosting.");
+		default: return L("Un cuadro real por\ncampo. Menos carga\npara el PC.", "One real picture per\nfield. Less load\non the PC.");
+	}
+}
+
+int ui_setting_move(int current, int delta, int hz)
+{
+	static const int sd[] = {0, 1, 2, 3}, hd[] = {0, 3};
+	const int *rows = hz ? sd : hd;
+	int n = hz ? 4 : 2, at = 0;
+	for (int i = 0; i < n; i++) if (rows[i] == current) at = i;
+	at = (at + delta + n) % n;
+	return rows[at];
 }
 
 static void settings(const stim_library *l)
@@ -311,26 +346,31 @@ static void settings(const stim_library *l)
 	gfx_text(TITLE,92,148,L("Imagen","Picture"),PAPER);
 	gfx_text(MONO,94,221,format,SUB);
 	const char *note=description(l->picture);
-	if (l->setting==1) note=l->motion==2 ?
-		L("Mezcla fotogramas.\nPuede dejar estelas\ny añadir retardo.","Blends frames.\nMay cause ghosting\nand extra lag.") :
-		l->motion==1 ? L("Más fluidez si el PC\nsigue el ritmo.\nUsa más recursos.","Smoother if the PC\ncan keep up.\nMore GPU load.") :
-		L("Más datos por\nfotograma y menos\ncarga para el PC.","More bits per frame\nand less load\non the PC.");
-	if (l->setting==2) note=l->budget==1 ?
+	if (l->setting==1) note=motion_note(l->motion);
+	else if (l->setting==2) note=l->budget==1 ?
 		L("Prueba en una red\nestable. Si hay cortes,\nvuelve a Auto.","Try on a stable link.\nIf it stutters, use\nAuto.") :
 		L("Baja el límite si hay\ncortes en escenas\ncon movimiento.","Lower this if motion\ncauses stutter.");
+	else if (l->setting==3) note=L("Muestra los FPS y los\ngenerados en pantalla.\nPuede usar más CPU.","Shows total FPS and\ngenerated FPS on screen.\nMay use more CPU.");
 	gfx_text(UI,94,315,note,MINT);
-	if (l->motion) gfx_text(MONO,94,506,L("Ritmo experimental","Experimental rate"),0xFFD2A9);
-	const char *labels[]={L("Perfil","Preset"),L("Fotogramas por segundo","Frames per second"),L("Límite de vídeo","Video limit")};
+	if (l->motion>=2) gfx_text(MONO,94,506,L("Generación experimental","Experimental generation"),0xFFD2A9);
+	else if (l->motion==1) gfx_text(MONO,94,506,L("Alta cadencia","High frame rate"),0xFFD2A9);
+	int rows[4], nr=l->hz ? 4 : 2;
+	rows[0]=0, rows[1]=l->hz ? 1 : 3;
+	if (l->hz) rows[2]=2, rows[3]=3;
 	const char *rates[]={"Auto  /  5.5 Mbps","6.2 Mbps","4.5 Mbps","3.5 Mbps"};
-	const char *values[]={ui_profile(l->picture),fps,l->hz ? rates[l->budget] : L("Según el PC","PC setting")};
-	for (int i=0;i<3;i++) {
-		int top=142+i*146, active=i==l->setting;
-		gfx_rrect(480,top,706,128,20,active ? PAPER : 0x20385B,active ? 0xD7F3F9 : 0x16294A);
-		center(MONO,833,top+21,labels[i],active ? 0x255578 : SUB);
-		center(UI,833,top+64,values[i],active ? INK : PAPER);
+	for (int i=0;i<nr;i++) {
+		int id=rows[i], top=142+i*116, active=id==l->setting;
+		const char *label="", *value="";
+		if (id==0) label=L("Perfil","Preset"), value=ui_profile(l->picture);
+		else if (id==1) label=L("Fotogramas por segundo","Frames per second"), value=fps;
+		else if (id==2) label=L("Límite de vídeo","Video limit"), value=rates[l->budget];
+		else label=L("Contador FPS","FPS counter"), value=l->fps_counter ? L("Visible","Shown") : L("Oculto","Hidden");
+		gfx_rrect(480,top,706,106,20,active ? PAPER : 0x20385B,active ? 0xD7F3F9 : 0x16294A);
+		center(MONO,833,top+14,label,active ? 0x255578 : SUB);
+		center(UI,833,top+49,value,active ? INK : PAPER);
 		if (active) {
-			gfx_text(TITLE,510,top+34,"<",0x185A6C);
-			gfx_text(TITLE,1126,top+34,">",0x185A6C);
+			gfx_text(TITLE,510,top+27,"<",0x185A6C);
+			gfx_text(TITLE,1126,top+27,">",0x185A6C);
 		}
 	}
 	hint(94,UI_CROSS_14,L("Aplicar","Apply"),MINT);

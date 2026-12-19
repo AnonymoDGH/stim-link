@@ -231,6 +231,26 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(play("play 5 1280x720 p621").fps,30)
         self.assertEqual(play("play 6 640x448 p999").picture,"balanced")
         self.assertFalse(play("play 7 640x448").interpolate)
+        triple = play("play abcdef01 640x448 p530 k10")
+        self.assertEqual((triple.picture,triple.fps,triple.interpolate,triple.interp_step,triple.scene),
+                         ("composite",60,True,3,7.0))
+        selective = play("play 0123abcd 640x448 p541 k10")
+        self.assertEqual((selective.picture,selective.fps,selective.interpolate,selective.interp_step,selective.scene),
+                         ("composite",60,True,2,3.0))
+        self.assertEqual(play("play 0123abcd 640x512 p530 k10").fps,25)
+        self.assertFalse(play("play 0123abcd 640x512 p530 k10").interpolate)
+        direct = play("play 0123abcd 640x448 p511 k10")
+        self.assertEqual((direct.fps,direct.interpolate,direct.boost,direct.rate),(60,False,True,6_200_000))
+        caption=play("play abcdef01 640x448 p504 k10")
+        self.assertEqual((caption.overlay,caption.budget,caption.fps,caption.rate,caption.interpolate),
+                         (True,0,30,5_500_000,False))
+        both=play("play abcdef01 640x448 p627 k10")
+        self.assertEqual((both.overlay,both.budget,both.picture,both.fps,both.interpolate,both.rate),
+                         (True,3,"adaptive",60,True,3_500_000))
+        hd=play("play abcdef01 1280x720 p004 k10")
+        self.assertEqual((hd.overlay,hd.budget,hd.fps,hd.picture,hd.rate),(True,0,30,"balanced",5_500_000))
+        self.assertFalse(play("play abcdef01 640x448 p623 k10").overlay)
+        self.assertEqual(play("play abcdef01 640x448 p623 k10").budget,3)
 
     def test_pacing_token_for_slow_ethernet(self):
         play = self.stream_factory()

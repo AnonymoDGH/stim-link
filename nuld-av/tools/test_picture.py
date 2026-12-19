@@ -9,6 +9,7 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,6 +63,34 @@ class Options(unittest.TestCase):
             self.assertTrue(livesrv.video_options(a,(640,448),False)[0])
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "requires FFmpeg")
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires FFmpeg")
+    def test_triple_and_selective_modes(self):
+        w,h=64,48
+        def luma(values,in_fps,out_fps,**kw):
+            raw=b"".join(bytes([v])*(w*h)+bytes([128])*(w*h//2) for v in values)
+            a=SimpleNamespace(fps=out_fps,rate="5M",interpolate=True,**kw)
+            _,vf,_=livesrv.video_options(a,(640,448),False)
+            self.assertEqual(livesrv.capture_fps(a),in_fps)
+            out,_=run(["ffmpeg","-v","error","-f","rawvideo","-pix_fmt","yuv420p","-s","64x48", "-r",str(in_fps),
+                       "-i","-","-vf","framerate="+vf.split(",framerate=")[-1],"-f","rawvideo","-"],raw)
+            return list(out[::w*h*3//2])
+        triple=luma([60,72,84,96,180,192,204,216],20,60,interp_step=3,scene=7)
+        self.assertGreaterEqual(len(triple),18)
+        self.assertTrue(all(v in triple for v in (76,80,92)))
+        self.assertFalse(any(97<=v<=179 for v in triple), triple)
+        flash=[100,116,108,124,200,216,208,224]
+        normal=luma(flash,30,60)
+        selective=luma(flash,30,60,scene=3)
+        self.assertTrue(all(v in normal for v in (112,212)))
+        self.assertFalse(any(v in selective for v in (112,212)), selective)
+        a=SimpleNamespace(fps=60,rate="5M",interpolate=True,interp_step=3)
+        self.assertEqual(livesrv.capture_fps(a),20)
+        for bad in (dict(fps=50,interp_step=3),dict(fps=60,interp_step=4),dict(fps=60,scene=0)):
+            opts=dict(rate="5M",interpolate=True,**bad)
+            with self.assertRaises(ValueError):
+                livesrv.video_options(SimpleNamespace(**opts),(640,448),False)
+
     def test_temporal_midpoint(self):
         # Small brightness steps, then a hard scene change. Verify actual interpolated
         # samples between frames and the absence of an artificial grey cross-fade at the cut.
@@ -77,6 +106,32 @@ class Options(unittest.TestCase):
         self.assertGreaterEqual(len(samples),14)
         self.assertIn(67,samples)
         self.assertFalse(any(85 < v < 190 for v in samples),samples)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires FFmpeg")
+    def test_fps_overlay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            text = Path(folder)/"fps counter.txt"
+            text.write_text("60.0 FPS  +30.0 gen",encoding="ascii")
+            a=SimpleNamespace(fps=60,rate="12M",encoder="mpeg2_qsv",grab="ddagrab",picture="balanced",
+                              interpolate=True,interp_step=3,overlay=True,fps_text=str(text))
+            self.assertEqual(livesrv.overlay_label(a),"60.0 FPS  +40.0 gen")
+            gpu,vf,enc=livesrv.video_options(a,(640,448),False)
+            self.assertFalse(gpu)
+            self.assertLess(vf.index("framerate="),vf.index("drawtext="))
+            self.assertIn("x=w-tw-24:y=24",vf)
+            # Verify the actual filter parses the Windows path and bundled font.
+            probe=subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i",
+                                  "testsrc2=size=1280x720:rate=30,format=bgra","-vf",vf,
+                                  "-frames:v","1","-f","null","-"],capture_output=True,timeout=30)
+            self.assertEqual(probe.returncode,0,probe.stderr.decode(errors="replace"))
+            self.assertFalse(probe.stderr.strip())
+        # HD smooth otherwise uses zero-copy QSV VPP; the overlay must force the readable path.
+        with tempfile.TemporaryDirectory() as folder:
+            text=Path(folder)/"fps.txt"; text.write_text("30.0 FPS  +0.0 gen")
+            a=SimpleNamespace(fps=30,rate="12M",encoder="mpeg2_qsv",grab="ddagrab",picture="smooth",
+                              overlay=True,fps_text=str(text))
+            gpu,vf,enc=livesrv.video_options(a,(1280,720),False)
+            self.assertFalse(gpu); self.assertIn("drawtext=",vf)
 
     def test_encoder_contract(self):
         for encoder in ("mpeg2video", "mpeg2_qsv"):

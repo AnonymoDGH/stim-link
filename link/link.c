@@ -229,7 +229,7 @@ static void play(void) // one stream: until the PC ends it, or the user leaves (
 	nav_stats st = {0};
 	const video_info *vi = video_get();
 	int r = nav_net_open_tuned(host_ip, VIDEO_PORT, stream_kbs, vi->width, vi->height, vi->letterbox,
-	                            lib.picture, lib.motion, lib.budget, &src);
+	                            lib.picture, lib.motion, lib.budget, lib.fps_counter, &src);
 	if (r < 0) {
 		lib.notice=L("No hay vídeo. Comprueba el servidor del PC.","Video unavailable. Check the PC server.");
 		logf_("link: no stream from the PC (%d)\n", r);
@@ -384,6 +384,7 @@ static int menu(void)
 {
 	static int view=HOME;
 	int page=view, prev_picture=lib.picture, prev_motion=lib.motion, prev_budget=lib.budget;
+	int prev_counter=lib.fps_counter;
 	float focus=lib.selected;
 	clock_t t0=clock(),last=t0,changed=t0,repeat=t0;
 	edges(pad_buttons());
@@ -401,17 +402,18 @@ static int menu(void)
 		if (page==PICTURE || page==CALIBRATE) {
 			if (p & (PAD_CIRCLE|PAD_CROSS)) {
 				if (page==PICTURE && (p&PAD_CIRCLE)) {
-					lib.picture=prev_picture; lib.motion=prev_motion; lib.budget=prev_budget;
+					lib.picture=prev_picture; lib.motion=prev_motion; lib.budget=prev_budget; lib.fps_counter=prev_counter;
 				}
 				page=view;
 			} else if (page==PICTURE) {
-				lib.setting=ui_move(lib.setting,y,lib.hz ? 3 : 1);
+				lib.setting=ui_setting_move(lib.setting,y,lib.hz);
 				if (lib.setting==0) lib.picture=(lib.picture+x+7)%7;
-				if (lib.setting==1) lib.motion=(lib.motion+x+3)%3;
+				if (lib.setting==1) lib.motion=ui_motion(lib.motion,x,lib.hz);
 				if (lib.setting==2) lib.budget=(lib.budget+x+4)%4;
+				if (lib.setting==3 && x) lib.fps_counter=!lib.fps_counter;
 			}
 		} else if (p&PAD_SQUARE) {
-			prev_picture=lib.picture; prev_motion=lib.motion; prev_budget=lib.budget;
+			prev_picture=lib.picture; prev_motion=lib.motion; prev_budget=lib.budget; prev_counter=lib.fps_counter;
 			lib.setting=0; page=PICTURE; lib.notice=NULL;
 		} else if (p&PAD_TRIANGLE) {
 			page=CALIBRATE; lib.notice=NULL;
