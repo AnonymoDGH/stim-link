@@ -24,6 +24,8 @@ def main():
                 "nuld-av/LICENSE-AFL-2.0", "nuld-av/tools/fastsrv.py", "nuld-av/tools/livesrv.py",
                 "README.md", "Iniciar.bat", "config.example.ini"):
         copy(src)
+    for file in (ROOT/"docs/readme").glob("*.png"):
+        copy(file.relative_to(ROOT))
     for file in (ROOT/"link/tools/fonts").glob("*OFL.txt"):
         copy(file.relative_to(ROOT))
     copy("dist/link.elf","PS2/APPS/StimLink/link.elf")

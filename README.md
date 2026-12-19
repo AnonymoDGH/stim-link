@@ -1,8 +1,35 @@
-# Stim Link
+<h1 align="center"><img src="docs/readme/stim-link.png" alt="Stim Link" width="100%"></h1>
 
-Transmite la pantalla y el sonido de Windows a una PlayStation 2 con Ethernet. El juego se ejecuta en el PC. El DualShock 2 se presenta a los juegos como un mando de Xbox 360.
+<p align="center">
+  <strong>Juega a los títulos de tu PC desde una PlayStation 2 con el DualShock 2.</strong><br>
+  Windows ejecuta el juego y envía vídeo y sonido por Ethernet. El mando de la PS2 controla el juego en el PC.
+</p>
 
-## Inicio con el paquete de Windows
+<p align="center">
+  <a href="https://github.com/AnonymoDGH/stim-link/releases/tag/preview-2006eef"><strong>Descargar para Windows y PS2</strong></a>
+  &nbsp; · &nbsp; <a href="#instalación">Instalación</a>
+  &nbsp; · &nbsp; <a href="#mando">Mando</a>
+  &nbsp; · &nbsp; <a href="#imagen">Imagen</a>
+  &nbsp; · &nbsp; <a href="#compilar-y-empaquetar">Compilar</a>
+</p>
+
+## El menú de Stim Link
+
+Pulsa **SELECT** para alternar entre lista y mosaico. Elige un juego con la cruceta o el stick izquierdo y pulsa **Cruz** para abrirlo.
+
+| Biblioteca · Vista de lista | Mosaico · Seis entradas por página |
+| :---: | :---: |
+| [![Lista de juegos con la portada del escritorio](docs/readme/menu.png)](docs/readme/menu.png) | [![Mosaico con Roblox Player seleccionado](docs/readme/mosaico.png)](docs/readme/mosaico.png) |
+| **Cuadrado · Perfil de imagen** | **Cuadrado · Fotogramas por segundo** |
+| [![Perfil Compuesto para el cable de vídeo amarillo](docs/readme/imagen.png)](docs/readme/imagen.png) | [![Ajuste experimental de interpolación a 60 fps](docs/readme/ritmo.png)](docs/readme/ritmo.png) |
+| **Inicio · Conexión al PC** | **Triángulo · Prueba de TV** |
+| [![Conexión de red con salida 480i NTSC en formato 16:9](docs/readme/inicio.png)](docs/readme/inicio.png) | [![Patrón de ajuste con marco, círculo, barras de color y escala de grises](docs/readme/patron.png)](docs/readme/patron.png) |
+
+*Abre cada imagen para verla en grande. Estas vistas previas se generaron en PC con el [código del menú](link/menu.c) y un catálogo de ejemplo. La imagen en tu TV dependerá del cable y del modo de vídeo.*
+
+## Instalación
+
+Descarga **Stim-Link.zip** de la [versión de prueba](https://github.com/AnonymoDGH/stim-link/releases/tag/preview-2006eef) y descomprímelo en el PC.
 
 1. Usa una red de confianza. El ejemplo de cable directo usa PC `192.168.10.1` y PS2 `192.168.10.2`, máscara `255.255.255.0`. El protocolo no cifra ni autentica la sesión. No expongas los puertos a Internet.
 2. En el PC necesitas Python 3, FFmpeg en PATH, ViGEmBus para el mando y `python -m pip install vgamepad soundcard numpy pillow`. El paquete incluye `psvpack.exe`. Para esta configuración, abre **Iniciar.bat** una sola vez. Usa TCP y UDP 8099 y UDP 8098. El lanzador solo admite la IP de la PS2 del ejemplo. Para otra, ejecuta `Iniciar.bat --client DIRECCION_DE_LA_PS2`.
@@ -24,7 +51,7 @@ Al terminar, cierra el servidor con Ctrl+C. Si lo arrancaste en segundo plano, t
 | Volver de la transmisión al menú | L1 + L2 + R1 + R2 + Triángulo |
 | Salir del cliente | L1 + L2 + R1 + R2 + START |
 
-En juego: Cruz = A, Círculo = B, Cuadrado = X y Triángulo = Y. L2 y R2 son digitales. Los dos sticks tienen una zona muerta de 10 pasos. El PC suelta los controles tras 250 ms sin un paquete nuevo y descarta paquetes duplicados o atrasados.
+Windows reconoce el DualShock 2 como un mando de Xbox 360. En juego: Cruz = A, Círculo = B, Cuadrado = X y Triángulo = Y. L2 y R2 son digitales. Los dos sticks tienen una zona muerta de 10 pasos. El PC suelta los controles tras 250 ms sin un paquete nuevo y descarta paquetes duplicados o atrasados.
 
 ## Imagen
 
@@ -33,7 +60,6 @@ En juego: Cruz = A, Círculo = B, Cuadrado = X y Triángulo = Y. L2 y R2 son dig
 - **Detalle:** Lanczos y algo más de nitidez. Prueba este perfil para leer el escritorio. Puede aumentar la carga del PC o marcar halos.
 - **Movimiento:** suaviza bordes; usa la ruta rápida de GPU cuando es posible. No aumenta los FPS.
 - **Clásico:** referencia con escalado básico. Sigue usando las correcciones de color y los límites de transmisión actuales.
-
 - **Compuesto:** filtro para el cable amarillo. Suaviza la variación entre líneas y las transiciones de color, con un refuerzo horizontal leve del brillo.
 - **Adaptativo:** escalado spline y nitidez adaptativa al contraste (CAS) sobre luminancia. Puede acentuar los bloques de compresión.
 
