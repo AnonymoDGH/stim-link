@@ -77,7 +77,11 @@ int net_up(const char *ip, const char *mask, const char *gw)
 		memcpy(&info.ipaddr, &a, 4), memcpy(&info.netmask, &m, 4), memcpy(&info.gw, &g, 4);
 	}
 	ps2ip_setconfig(&info);
-	if (!wait_for(link_up)) return NET_ERR_LINK;
+	// NetMan's link-status ioctl can report down on a direct PC link (seen at 10 Mbps half duplex) while the
+	// stack already answers ping and carries TCP. Wait briefly for the usual UP report, but do not abort on it:
+	// the first HTTP request is the real test, and link.c retries /catalog with "Esperando a la PC..." instead
+	// of getting stuck forever on "Error de red -2". DHCP still waits for a real bound address.
+	for (int t = 0; t < 2 && !link_up(); t++) sleep(1);
 	if (dhcp && !wait_for(dhcp_bound)) return NET_ERR_DHCP;
 	return 0;
 }
