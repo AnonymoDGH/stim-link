@@ -1,0 +1,73 @@
+// Video output selection for Stim Link: see video.h.
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <kernel.h>
+#include <osd_config.h>
+#include <rom0_info.h>
+#include <graph.h>
+#include "video.h"
+
+static video_info vi;
+static int first = 1, changed;
+static char label[64];
+
+static int is_auto(const char *s) { return !s || !*s || !strcasecmp(s, "auto"); }
+
+void video_detect(const char *forced_mode, const char *forced_aspect)
+{
+	video_info prev = vi;
+	ConfigParam cp;
+	memset(&cp, 0, sizeof cp);
+	GetOsdConfigParam(&cp);
+	int region_pal = graph_get_region() == GRAPH_MODE_PAL;
+	int ws = cp.screenType == TV_SCREEN_169;
+	// The PS2 does not know the TV's real maximum. Be conservative: 720p only with the component output setting
+	// and a 16:9 screen; everything else gets the interlaced standard of the console's region.
+	int hd = cp.videoOutput == VIDEO_OUTPUT_COMPONENT && ws;
+	const char *reason = hd ? "auto: componente + 16:9" : !ws ? "auto: television 4:3/full" : "auto: salida RGB/AV";
+
+	if (!is_auto(forced_mode)) {
+		if (!strcasecmp(forced_mode, "720p") || !strcasecmp(forced_mode, "hd"))
+			hd = 1, reason = "forzado: 720p";
+		else if (!strcasecmp(forced_mode, "480i"))
+			hd = 0, reason = "forzado: 480i";
+		else if (!strcasecmp(forced_mode, "576i"))
+			hd = 0, reason = "forzado: 576i";
+		else if (!strcasecmp(forced_mode, "sd"))
+			hd = 0, reason = "forzado: SD";
+	}
+	int pal = region_pal;
+	if (!is_auto(forced_mode)) {
+		if (!strcasecmp(forced_mode, "480i")) pal = 0;
+		else if (!strcasecmp(forced_mode, "576i")) pal = 1;
+	}
+	int ws_eff = ws;
+	if (!is_auto(forced_aspect)) {
+		if (!strcasecmp(forced_aspect, "16:9")) ws_eff = 1;
+		else if (!strcasecmp(forced_aspect, "4:3")) ws_eff = 0;
+	}
+
+	memset(&vi, 0, sizeof vi);
+	vi.hd = hd, vi.pal = pal, vi.widescreen = ws_eff;
+	vi.screen_type = cp.screenType, vi.video_output = cp.videoOutput, vi.region_pal = region_pal;
+	vi.reason = reason;
+	if (hd) {
+		vi.width = 1280, vi.height = 720, vi.letterbox = 0; // 720p is always 16:9
+	} else {
+		vi.width = 640, vi.height = pal ? 512 : 448, vi.letterbox = !ws_eff;
+	}
+	changed = !first && (prev.hd != vi.hd || prev.pal != vi.pal || prev.widescreen != vi.widescreen ||
+	                     prev.width != vi.width || prev.height != vi.height || prev.letterbox != vi.letterbox);
+	first = 0;
+	if (vi.hd)
+		snprintf(label, sizeof label, "720p (HD 16:9)");
+	else if (vi.pal)
+		snprintf(label, sizeof label, ws_eff ? "576i (SD PAL 16:9)" : "576i (SD PAL 4:3, bandas)");
+	else
+		snprintf(label, sizeof label, ws_eff ? "480i (SD NTSC 16:9)" : "480i (SD NTSC 4:3, bandas)");
+}
+
+const video_info *video_get(void) { return &vi; }
+const char *video_label(void) { return label; }
+int video_changed(void) { return changed; }
