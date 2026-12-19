@@ -55,12 +55,28 @@ void video_detect(const char *forced_mode, const char *forced_aspect)
 	vi.screen_type = cp.screenType, vi.video_output = cp.videoOutput, vi.region_pal = region_pal;
 	vi.reason = reason;
 	if (hd) {
-		vi.width = 1280, vi.height = 720, vi.letterbox = 0; // 720p is always 16:9
+		vi.stream_w = vi.surface_w = vi.screen_w = 1280;
+		vi.stream_h = vi.surface_h = vi.screen_h = 720;
+		vi.crt_mode = GRAPH_MODE_HDTV_720P;
+		vi.interlace = GRAPH_MODE_NONINTERLACED;
+		vi.field_mode = GRAPH_MODE_FRAME;
+		vi.flicker_filter = GRAPH_DISABLE;
 	} else {
-		vi.width = 640, vi.height = pal ? 512 : 448, vi.letterbox = !ws_eff;
+		vi.stream_w = vi.surface_w = vi.screen_w = 640;
+		vi.stream_h = vi.surface_h = vi.screen_h = pal ? 512 : 448;
+		vi.crt_mode = pal ? GRAPH_MODE_PAL : GRAPH_MODE_NTSC;
+		vi.interlace = GRAPH_MODE_INTERLACED;
+		vi.field_mode = GRAPH_MODE_FIELD;
+		vi.flicker_filter = GRAPH_ENABLE;
+		vi.letterbox = !ws_eff;
 	}
 	changed = !first && (prev.hd != vi.hd || prev.pal != vi.pal || prev.widescreen != vi.widescreen ||
-	                     prev.width != vi.width || prev.height != vi.height || prev.letterbox != vi.letterbox);
+	                     prev.stream_w != vi.stream_w || prev.stream_h != vi.stream_h ||
+	                     prev.surface_w != vi.surface_w || prev.surface_h != vi.surface_h ||
+	                     prev.screen_w != vi.screen_w || prev.screen_h != vi.screen_h ||
+	                     prev.crt_mode != vi.crt_mode || prev.interlace != vi.interlace ||
+	                     prev.field_mode != vi.field_mode || prev.flicker_filter != vi.flicker_filter ||
+	                     prev.letterbox != vi.letterbox);
 	first = 0;
 	if (vi.hd)
 		snprintf(label, sizeof label, "720p (HD 16:9)");

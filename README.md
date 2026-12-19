@@ -95,6 +95,15 @@ La PS2 no tiene EDID: se usa el ajuste de salida y pantalla de la consola y la r
 
 El enlace de 10 Mbit/s usa un ritmo de transporte de 1000 KiB/s. Cuando NetMan desconoce la velocidad, se asumen 1000 KiB/s para SD y 2600 para HD. A 100 Mbit/s se usan 2600. `kbs = 0` selecciona esta política; manualmente admite 500–3000. El servidor limita el vídeo según el ritmo anunciado por el ELF y reserva margen para audio, datos PS2V y reenvíos. Límite MPEG-2: 5,5 Mbit/s en SD (6,2 opcional) y 16 en HD (12 por defecto en HD), antes de reducirlo por red. No equivale al caudal total. Si hay cortes en la red directa, prueba `Iniciar.bat --rate 4M`. Sin Intel Quick Sync: `Iniciar.bat --grab gdigrab --encoder mpeg2video`. Otras opciones: `--fps 24|25|30`, `--no-audio`, `--fps-counter`, `--picture balanced|detail|smooth|classic|composite|adaptive`.
 
+### Diagnóstico y ajuste experimental
+- `Iniciar.bat --check-video 640x448` comprueba en Windows si la captura y el encoder producen una imagen MPEG-2. No abre el servidor, inicia audio ni prueba PS2V, Ethernet o la consola. Admite también `640x512` y `1280x720`. Si falla Quick Sync, compara con `--grab gdigrab --encoder mpeg2video`.
+- `Iniciar.bat --check-packer` prueba FFmpeg y el empaquetador PS2V con seis cuadros sintéticos, sin capturar pantalla ni abrir conexiones.
+- `Iniciar.bat --queue-stats` imprime p50/p95/p99 del tiempo que espera un cuadro PS2V **en el host**, desde el empaquetador hasta su primera lectura por la ruta de transporte. No mide la latencia del mando, del enlace, de la PS2 ni del televisor.
+- `Iniciar.bat --transport-stats` muestra datagramas de vídeo nuevos/retransmitidos, retrocesos y p50/p95 desde envío hasta confirmación acumulativa (solo paquetes sin reenvío, últimas 512 muestras de cada intervalo de reporte). Incluye la espera hasta que la PS2 informa; no es el ping, ni la latencia de la imagen, ni un porcentaje de pérdida.
+- `Iniciar.bat --video-queue-frames 8` prueba recuperar antes cuando se acumulan demasiados cuadros completos en el PC. El valor normal es 20; a 30 fps, 8 y 20 cuadros equivalen a unos 267 y 667 ms de contenido, no de latencia medida. Un límite bajo puede aumentar los reinicios y los congelamientos breves. No deja escapar cuadros P sin una referencia I nueva.
+- `Iniciar.bat --audio-queue-frames 4` limita la cola de audio del PC a cuatro cuadros MP2 completos (96 ms de audio a 48 kHz), descarta los que ya lleven más de 96 ms esperando y conserva los recientes si se reinicia el vídeo, una vez enviado el encabezado del flujo. Es experimental: los descartes pueden oírse; no limita la latencia del televisor ni de la PS2. Usa `0` para el comportamiento previo (predeterminado).
+- `Iniciar.bat --gop-seconds 1` permite comparar intervalos nominales de cuadro I. El valor predeterminado conserva 10 s. Un intervalo menor no arregla por sí solo el comportamiento de la cola y puede reducir la calidad o aumentar ráfagas.
+
 ## Cambios y comprobaciones
 
 - Menú nuevo: carátula individual bajo demanda, lista de cinco filas o mosaico de seis entradas y hasta 24 juegos, prueba de TV, aviso de lanzamiento fallido y controles en español e inglés. El menú usa dos buffers de 32 bits en SD y 16 en HD. `preview/` en el paquete contiene aproximaciones en PC con los atlas reales y un catálogo de prueba.
@@ -116,10 +125,10 @@ Salida: `dist/link.elf`. En Windows con MinGW, Git y Python:
 ```powershell
 gcc -O2 -static -o nuld-av/tools/psvpack.exe nuld-av/tools/psvpack.c
 python link/tools/preview.py
-python package.py
+python package.py --cc gcc
 ```
 
-`package.py` genera `dist/Stim-Link.zip` y adjunta `Fuentes.zip` con los archivos bajo control de Git. Para empaquetar de nuevo desde el ZIP de fuentes, inicializa un repositorio local y añade sus archivos a Git antes de ejecutar `package.py`.
+`package.py` genera `dist/Stim-Link.zip` y adjunta `Fuentes.zip` con los archivos bajo control de Git. Desde Linux usa `python package.py` con MinGW x86-64 en PATH, o `python package.py --packer ruta/a/psvpack.exe` con un PE32+ x64 compilado desde el mismo código. Las vistas generadas son opcionales. Para empaquetar de nuevo desde el ZIP de fuentes, inicializa un repositorio local y añade sus archivos a Git antes de ejecutar `package.py`.
 
 ## Créditos y licencias
 

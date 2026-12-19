@@ -253,7 +253,7 @@ int gfx_init(void)
 	dma_channel_fast_waits(DMA_CHANNEL_GIF);
 
 	const video_info *vi = video_get();
-	fb_w = vi->width, fb_h = vi->height;
+	fb_w = vi->surface_w, fb_h = vi->surface_h;
 	sc_ox = sc_oy = 0.0f;
 	if (vi->hd) {
 		sc_x = sc_y = 1.0f;
@@ -279,17 +279,12 @@ int gfx_init(void)
 	vram_hi = 1048576;                        // GS VRAM in words (ps2tek:110)
 	z = (zbuffer_t){ 0 };
 
+	graph_set_mode(vi->interlace, vi->crt_mode, vi->field_mode, vi->flicker_filter);
+	graph_set_screen(0, 0, vi->screen_w, vi->screen_h);
 	if (vi->hd) {
-		graph_set_mode(GRAPH_MODE_NONINTERLACED, GRAPH_MODE_HDTV_720P, GRAPH_MODE_FRAME, GRAPH_DISABLE);
-		graph_set_screen(0, 0, GFX_W, GFX_H);
-		u64 d = GS_SET_DISPLAY(DISPLAY_DX, DISPLAY_DY, 0, 0, GFX_W - 1, GFX_H - 1); // native 1280x720: MAGH = MAGV = x1
+		u64 d = GS_SET_DISPLAY(DISPLAY_DX, DISPLAY_DY, 0, 0, vi->screen_w - 1, vi->screen_h - 1);
 		*GS_REG_DISPLAY1 = d;
 		*GS_REG_DISPLAY2 = d;
-	} else {
-		// Interlaced SD: 480i on NTSC consoles, 576i on PAL ones; graph_set_screen/graph_enable_output supply the
-		// standard offsets, magnification and flicker filter. 640x448 (NTSC) / 640x512 (PAL) framebuffers.
-		graph_set_mode(GRAPH_MODE_INTERLACED, vi->pal ? GRAPH_MODE_PAL : GRAPH_MODE_NTSC, GRAPH_MODE_FIELD, GRAPH_ENABLE);
-		graph_set_screen(0, 0, fb_w, fb_h);
 	}
 	graph_set_bgcolor(0, 0, 0);
 	present(0);

@@ -6,6 +6,8 @@ u16 how many more may be sent, 2 x 0, u32 flags (1: it saw a gap)}; 'X' ends. We
 1408 bytes}, paced at the asked rate and never past what it allows, and after the last one {'P', 'E', u32 sequence}.
 A gap, or 100 ms without it moving on while datagrams are out, sends again from the one it wants.
 """
+from collections import Counter, deque
+import math
 import socket
 import struct
 import threading
@@ -15,7 +17,7 @@ PAY = 1408
 OUT = 32  # 45 KB: 4 MB/s still fit between two of the PS2's reports (8 ms)
 
 
-def serve(port, open_stream, name="fast", allowed_ip=None):
+def serve(port, open_stream, name="fast", allowed_ip=None, *, transport_stats=False):
     """open_stream(what) -> the stream, or None to refuse: a function read(n), or an object with read(n) and, if
     it likes, close(). read gives the next bytes: n of them; fewer when it wants the PS2 to have them at once (a live
     picture's end: keep those on multiples of 16 bytes of the stream); None for nothing yet; b"" at the end."""
@@ -23,10 +25,10 @@ def serve(port, open_stream, name="fast", allowed_ip=None):
     u.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
     u.bind(("", port))
     u.setblocking(False)
-    threading.Thread(target=_run, args=(u, open_stream, name, allowed_ip), daemon=True).start()
+    threading.Thread(target=_run, args=(u, open_stream, name, allowed_ip, transport_stats), daemon=True).start()
 
 
-def _run(u, open_stream, name, allowed_ip):
+def _run(u, open_stream, name, allowed_ip, transport_stats=False):
     client = None  # the stream being sent
     while True:
         try:
@@ -57,7 +59,7 @@ def _run(u, open_stream, name, allowed_ip):
                 except (OSError, ValueError) as exc:
                     print(f"{name}: capture setup failed: {exc}", flush=True)
                     continue
-                client = _Client(addr, max(1, int(parts[1])) * 1024, read, now) if read else None
+                client = _Client(addr, max(1, int(parts[1])) * 1024, read, now, transport_stats) if read else None
                 if client:
                     client.req = data
             elif client and addr == client.addr:
@@ -77,8 +79,43 @@ def _run(u, open_stream, name, allowed_ip):
             time.sleep(0.01)
 
 
+class _TransportStats:
+    """Host clock only. ACKs are cumulative and the PS2 reports them in batches."""
+    def __init__(self):
+        self.first = {}  # bounded by OUT; None after a successful resend
+        self.samples = deque(maxlen=512)
+        self.counts = Counter()
+
+    def sent(self, seq, now, retry):
+        self.counts["resent" if retry else "new"] += 1
+        self.first[seq] = None if retry else now
+
+    def acked(self, seq, now):
+        sent = self.first.pop(seq, None)
+        self.counts["acked"] += 1
+        if sent is not None:
+            self.samples.append(max(0.0, now - sent))
+            self.counts["timed"] += 1
+
+    def report(self, ip, outstanding):
+        values = sorted(self.samples)
+        def percentile(p):
+            return f"{1000 * values[math.ceil(p * len(values)) - 1]:.1f}ms" if values else "n/a"
+
+        c = self.counts
+        print(f"{ip}: UDP video (host): new={c['new']} resent={c['resent']} acked={c['acked']} "
+              f"inflight={outstanding} rewind(gap/quiet/repeat/timeout)="
+              f"{c['gap']}/{c['quiet']}/{c['repeat']}/{c['timeout']} "
+              f"ACK age p50={percentile(.50)} p95={percentile(.95)} "
+              f"samples={len(values)}/{c['timed']}", flush=True)
+        self.samples.clear()
+        self.counts.clear()
+
+
+
 class _Client:
-    def __init__(self, addr, rate, read, now):
+    def __init__(self, addr, rate, read, now, transport_stats=False):
+        self.stats = _TransportStats() if transport_stats else None
         self.addr, self.rate = addr, rate
         self.read, self.close = getattr(read, "read", read), getattr(read, "close", None)
         self.base = self.next = self.high = 0  # what it wants; what we send next
@@ -92,7 +129,9 @@ class _Client:
         self.said, self.said_at = (0, 0, 0, 0), now
         self.same = 0  # feedbacks in a row that want the same datagram while more are out
 
-    def go_back(self, now):
+    def go_back(self, now, reason):
+        if self.stats is not None:
+            self.stats.counts[reason] += 1
         self.next, self.moved, self.again = self.base, now, self.again + 1
 
     def feedback(self, expect, window, flags, now):
@@ -103,7 +142,10 @@ class _Client:
         self.heard = now
         if expect > self.base:
             for k in range(self.base, expect):
-                self.taken += len(self.out.pop(k)) - 6  # count payload only, including short live packets
+                payload = len(self.out.pop(k)) - 6
+                self.taken += payload  # count payload only, including short live packets
+                if self.stats is not None and payload:
+                    self.stats.acked(k, now)
             self.base, self.moved, self.same = expect, now, 0
             if self.next < expect:
                 self.next = expect
@@ -122,7 +164,7 @@ class _Client:
         # 5 s and the pictures piled up 2/3 s behind (console, 2026-11-16)
         if (flags & 1 or quiet or self.same >= 2) and self.next > self.base and (self.base != self.back_at or now - self.back_when > 0.03):
             self.back_at, self.back_when, self.same = self.base, now, 0
-            self.go_back(now)
+            self.go_back(now, "gap" if flags & 1 else "quiet" if quiet else "repeat")
 
     def packet(self, seq):
         if seq not in self.out:
@@ -141,7 +183,7 @@ class _Client:
     def pump(self, u, now):
         """Sends what is due; False when there was nothing to do."""
         if self.next > self.base and now - self.moved > 0.1:  # out and unanswered: again from what it wants
-            self.go_back(now)
+            self.go_back(now, "timeout")
         if now - self.eased > 0.5:  # the pace follows what the last half second cost in datagrams sent twice
             sent, took = self.total - self.mark[0], self.base - self.mark[1]
             if sent > 20:
@@ -158,6 +200,8 @@ class _Client:
                   f"{self.total - t} datagrams sent for {self.base - b} taken, again from a gap {self.again - a} times, "
                   f"pace {self.pace / 1024:.0f} KB/s, window {self.window}", flush=True)
             self.said, self.said_at = (self.base, self.total, self.again, self.taken), now
+            if self.stats is not None:
+                self.stats.report(self.addr[0], len(self.stats.first))
         did = False
         self.due += (now - self.last) * self.pace
         self.last, due = now, self.due
@@ -177,6 +221,8 @@ class _Client:
                 u.sendto(p, self.addr)
             except OSError:
                 break
+            if self.stats is not None and p[:2] == b"PS":
+                self.stats.sent(self.next, now, self.next < self.high)
             self.next, self.sent, self.total, did = self.next + 1, self.sent + PAY, self.total + 1, True
             if self.high == self.base:  # first packet after an idle source: start its own ACK timeout
                 self.moved = now
@@ -185,6 +231,8 @@ class _Client:
         return did
 
     def report(self, name):
+        if self.stats is not None:
+            self.stats.report(self.addr[0], len(self.stats.first))
         if self.close:
             self.close()
         dt = max(time.perf_counter() - self.t0, 1e-3)

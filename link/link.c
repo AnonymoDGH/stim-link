@@ -228,11 +228,17 @@ static void play(void) // one stream: until the PC ends it, or the user leaves (
 	nav_source src;
 	nav_stats st = {0};
 	const video_info *vi = video_get();
-	int r = nav_net_open_tuned(host_ip, VIDEO_PORT, stream_kbs, vi->width, vi->height, vi->letterbox,
+	int r = nav_net_open_live_tuned(host_ip, VIDEO_PORT, stream_kbs, vi->stream_w, vi->stream_h, vi->letterbox,
 	                            lib.picture, lib.motion, lib.budget, lib.fps_counter, &src);
 	if (r < 0) {
-		lib.notice=L("No hay vídeo. Comprueba el servidor del PC.","Video unavailable. Check the PC server.");
-		logf_("link: no stream from the PC (%d)\n", r);
+		if (r == NAV_NET_FAST_UNAVAILABLE) {
+			lib.notice=L("El controlador de red no admite el vídeo UDP.",
+				     "The Ethernet driver does not support fast UDP video.");
+			logf_("stim: fast UDP setup failed (SMAP hook); TCP port is menu-only\n");
+		} else {
+			lib.notice=L("No hay vídeo. Comprueba el servidor del PC.","Video unavailable. Check the PC server.");
+			logf_("link: no stream from the PC (%d)\n", r);
+		}
 		return;
 	}
 	aring = (ring){abuf, sizeof(abuf), 0, 0};

@@ -230,7 +230,7 @@ static int start(const nr_start_t *p)
 		memcpy(f_req, p->req, sizeof p->req), f_req[sizeof p->req] = 0;
 		f_expect = 0, f_ready[0] = f_ready[1] = 0, f_gap = f_end = f_stalled = f_flush = 0, f_n = f_gaps = 0, f_cur = 0;
 		if (!smap) smap = SmapModularGetExportTable();
-		if (!smap || smap->RegisterHook(&fast_hooks, 0)) { lwip_close(sock), sock = -1; return -5; }
+		if (!smap || smap->RegisterHook(&fast_hooks, 0)) { lwip_close(sock), sock = -1; return NR_ERR_FAST_HOOK; }
 		f_on = 1, hooked = 1;
 	}
 	a.sin_family = AF_INET, a.sin_port = p->port, a.sin_addr.s_addr = p->ip;

@@ -507,8 +507,30 @@ def main():
     ap.add_argument("--picture", choices=list(PICTURES.values()), default="balanced",
                     help="video picture preset (default: balanced)")
     ap.add_argument("--no-letterbox", action="store_true", help="ignore the PS2's 4:3 flag (16:9 TV set to Full)")
+    checks = ap.add_mutually_exclusive_group()
+    checks.add_argument("--check-video", nargs="?", const="1280x720",
+                        choices=("1280x720", "640x448", "640x512"),
+                        help="capture/encode one video frame without starting the server (optional output size)")
+    checks.add_argument("--check-packer", action="store_true",
+                        help="verify psvpack with synthetic video; no desktop capture, audio or connection")
     a, rest = ap.parse_known_args()
-    sys.path.insert(0, str(Path(a.nuldav) / "tools"))
+    tools = Path(a.nuldav) / "tools"
+    sys.path.insert(0, str(tools))
+    if a.check_packer:
+        if rest:
+            ap.error("unrecognized arguments for --check-packer: " + " ".join(rest))
+        try:
+            from check_packer import check_packer
+        except ImportError:
+            ap.error("--check-packer requires the bundled nuld-av/tools/check_packer.py")
+        try:
+            types, nbytes = check_packer(tools)
+        except (RuntimeError, ValueError) as exc:
+            ap.exit(1, f"link: packer preflight failed: {exc}\n")
+        print(f"link: packer preflight OK: {len(types)} synthetic PS2V pictures "
+              f"({types.count(1)} I / {types.count(2)} P, {nbytes} bytes). "
+              "No desktop capture, audio or PS2 connection tested.", flush=True)
+        return
     try:
         import fastsrv
         import livesrv
@@ -522,6 +544,22 @@ def main():
     v = live.parse_args(rest)
     if getattr(v, "title", None) or getattr(v, "region", None):
         v.grab = "gdigrab"
+    if a.check_video:
+        if not hasattr(livesrv, "check_capture"):
+            ap.error("--check-video requires the bundled nuld-av tools")
+        size = tuple(map(int, a.check_video.split("x")))
+        v.picture = a.picture
+        v.fps = v.fps or (25 if size == (640, 512) else 30)
+        try:
+            livesrv.check_capture(v, size)
+        except (RuntimeError, ValueError) as exc:
+            hint = ""
+            if v.grab != "gdigrab" or v.encoder != "mpeg2video":
+                hint = "\nTry --grab gdigrab --encoder mpeg2video and check that the game window is visible."
+            ap.exit(1, f"link: video preflight failed ({v.grab} / {v.encoder}): {exc}{hint}\n")
+        print(f"link: captured and encoded one MPEG-2 picture: {a.check_video} at {v.fps} fps "
+              f"({v.grab} / {v.encoder}). No PS2 connection or audio tested.", flush=True)
+        return
     v.audio = a.audio
     if v.audio:
         try:
@@ -592,7 +630,8 @@ def main():
             vv.letterbox = False
         tag = ""
         if vv.interpolate:
-            tag = f" (temporal x{vv.interp_step}{", selective" if motion == 4 else ""})"
+            selective = ", selective" if motion == 4 else ""
+            tag = f" (temporal x{vv.interp_step}{selective})"
         elif sd and motion == 1 and not fixed:
             tag = " (direct capture)"
         if vv.overlay:
@@ -601,7 +640,9 @@ def main():
               f"{vv.fps} fps{tag}", flush=True)
         return livesrv.Live(vv)
 
-    fastsrv.serve(a.port, make_live, "link video", allowed_ip=a.client)
+    transport = {"transport_stats": True} if getattr(v, "transport_stats", False) else {}
+    fastsrv.serve(a.port, make_live, "link video", allowed_ip=a.client,
+                  **transport)
     try:
         serve(a)
     except KeyboardInterrupt:

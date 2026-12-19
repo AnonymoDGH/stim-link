@@ -103,6 +103,9 @@ class MenuTests(unittest.TestCase):
             self.assertEqual(self.get("/cover/0"), (200, b"converted"))
             self.assertEqual(convert.call_args_list, [call("tall"), call("banner")])
 
+    def test_raw_play_is_not_a_tcp_video_protocol(self):
+        self.assertEqual(self.exchange(b"play\n"), (400, b""))
+
     def test_invalid_requests_never_launch(self):
         with patch.object(link, "launch") as launch:
             for path in ("/launch/0", "/launch/-1", "/launch/abc", "/cover/0", "/missing"):
@@ -184,6 +187,23 @@ class VideoTests(unittest.TestCase):
                 patch.object(link.threading, "Thread"), patch.object(link, "serve"):
             link.main()
         return fast.serve.call_args.args[1]
+
+    def test_transport_stats_reaches_udp_only_when_requested(self):
+        tools = Path(__file__).resolve().parents[2] / "nuld-av" / "tools"
+        with patch.object(sys, "path", [str(tools), *sys.path]):
+            import fastsrv
+            import livesrv
+        for flags in ([], ["--transport-stats"]):
+            with self.subTest(flags=flags), patch.dict(sys.modules, fastsrv=fastsrv, livesrv=livesrv), \
+                    patch.object(sys, "path", sys.path.copy()), \
+                    patch.object(sys, "argv", ["link.py", "--no-audio", "--client", "192.168.10.2", *flags]), \
+                    patch.object(link.threading, "Thread"), patch.object(link, "serve"), \
+                    patch.object(fastsrv, "serve") as fast:
+                link.main()
+                expected = {"allowed_ip": "192.168.10.2"}
+                if flags:
+                    expected["transport_stats"] = True
+                self.assertEqual(fast.call_args.kwargs, expected)
 
     def test_picture_tokens_override_per_request_only(self):
         play = self.stream_factory("--picture", "smooth")

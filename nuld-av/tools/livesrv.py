@@ -11,6 +11,7 @@ usage: python tools/livesrv.py [--picture balanced] [--rate 12M] [--fps 30] [--t
 """
 import argparse
 import collections
+import math
 import os
 import socket
 import struct
@@ -113,6 +114,16 @@ def video_rate(a, width):
     return min(bits, sd_limit if width == 640 else 16_000_000)
 
 
+def parse_gop_seconds(value):
+    try:
+        seconds = float(value)
+        if 0.25 <= seconds <= 10:
+            return seconds
+    except (TypeError, ValueError):
+        pass
+    raise argparse.ArgumentTypeError("GOP must be between 0.25 and 10 seconds")
+
+
 def video_options(a, size, letterbox):
     """Return (use D3D11 surfaces, filter chain, encoder arguments) for a BGRA capture."""
     picture = getattr(a, "picture", "balanced")
@@ -126,7 +137,7 @@ def video_options(a, size, letterbox):
     # A target below maxrate selects QSV VBR. CBR stuffed the test clip with padding
     # that psvpack discards while leaving less detail in the coded macroblocks.
     target = bits * 9 // 10 if qsv and picture != "classic" else bits
-    enc = ["-c:v", "mpeg2_qsv" if qsv else "mpeg2video", "-bf", "0", "-g", str(a.fps * 10),
+    enc = ["-c:v", "mpeg2_qsv" if qsv else "mpeg2video", "-bf", "0", "-g", str(int(a.fps * getattr(a, "gop_seconds", 10.0) + 0.5)),
            "-b:v", str(target), "-maxrate", str(bits), "-bufsize", str(bits // 5),
            "-colorspace", "bt709", "-color_range", "tv"]
     if qsv:
@@ -192,6 +203,78 @@ def video_options(a, size, letterbox):
     return False, vf, enc
 
 
+def capture_command(a, size, letterbox=False):
+    """FFmpeg argv shared by the real stream and explicit one-frame diagnostic."""
+    fps = capture_fps(a)
+    gpu, vf, enc = video_options(a, size, letterbox)
+    if gpu:
+        src = ["-init_hw_device", "d3d11va=dx", "-init_hw_device", "qsv=qs@dx", "-filter_hw_device", "dx",
+               "-filter_complex", f"ddagrab=framerate={fps}:draw_mouse=1,{vf}"]
+    elif getattr(a, "grab", "gdigrab") == "ddagrab":
+        src = ["-f", "lavfi", "-i", f"ddagrab=framerate={fps}:draw_mouse=1",
+               "-map", "0:v", "-vf", "hwdownload,format=bgra," + vf]
+    else:
+        src = ["-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1"]
+        if getattr(a, "region", None):
+            x, y, region_size = a.region.split(",")
+            src += ["-offset_x", x, "-offset_y", y, "-video_size", region_size]
+        src += ["-i", f"title={a.title}" if getattr(a, "title", None) else "desktop",
+                "-map", "0:v", "-vf", vf]
+    return ["ffmpeg", "-loglevel", "error", "-fflags", "nobuffer", "-filter_threads", "2", *src,
+            *enc, "-flush_packets", "1", "-f", "mpeg2video", "-"]
+
+
+def check_capture(a, size, timeout=12):
+    """Check capture + MPEG-2 encoding only. No packer, files, audio or network."""
+    cmd = capture_command(a, size)
+    cmd = [cmd[0], "-nostdin", *cmd[1:-3], "-frames:v", "1", *cmd[-3:]]
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    except FileNotFoundError as exc:
+        raise RuntimeError("FFmpeg is not on PATH.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"FFmpeg did not produce a frame within {timeout} s.") from exc
+    except OSError as exc:
+        raise RuntimeError(f"could not start FFmpeg: {exc}") from exc
+    if result.returncode:
+        reason = result.stderr.decode(errors="replace").strip()[-1400:]
+        raise RuntimeError(reason or f"FFmpeg exited with code {result.returncode}.")
+    # Sequence and picture headers; successful process exit alone can mean zero frames.
+    if b"\x00\x00\x01\xb3" not in result.stdout or b"\x00\x00\x01\x00" not in result.stdout:
+        raise RuntimeError("FFmpeg exited without a complete MPEG-2 picture header.")
+
+
+def percentile_ms(samples, percentile):
+    """Nearest-rank percentile for monotonic time intervals in seconds."""
+    if not samples:
+        return None
+    ordered = sorted(samples)
+    rank = max(1, math.ceil(len(ordered) * percentile / 100))
+    return 1000 * ordered[rank - 1]
+
+
+class RecoveryStats:
+    """Host time from queue overrun to the next valid I picture enqueued."""
+    def __init__(self):
+        self.since = None
+        self.samples = collections.deque(maxlen=512)
+
+    def start(self, now):
+        if self.since is None:
+            self.since = now
+
+    def ready(self, now):
+        if self.since is not None:
+            self.samples.append(max(0, now - self.since))
+            self.since = None
+
+    def snapshot(self, final):
+        samples = tuple(self.samples)
+        self.samples.clear()
+        return samples, bool(final and self.since is not None)
+
+
+
 class Live:
     """ffmpeg -> psvpack -> whole pictures (and MP2 frames), handed to fastsrv as they come.
     a: fps, rate (bits/s or "12M"), picture (default "balanced"), title, grab ("gdigrab" / "ddagrab"),
@@ -199,6 +282,7 @@ class Live:
 
     def __init__(self, a):
         self.a, self.audio = a, getattr(a, "audio", False)
+        self.video_queue_frames = getattr(a, "video_queue_frames", BEHIND)
         # Stream size chosen by the PS2 (Stim Link): 1280x720 for 720p, 640x448 / 640x512 for SD 480i / 576i.
         # letterbox puts 16:9 content in 3/4 of the frame height with black bars (SD on a 4:3 TV).
         sz = getattr(a, "size", None) or (1280, 720)
@@ -206,7 +290,8 @@ class Live:
         self.letterbox = bool(getattr(a, "letterbox", False)) and self.size[0] < 1280
         capture = f", captured at {capture_fps(a)} fps" if getattr(a, "interpolate", False) else ""
         print(f"live: {getattr(a, 'picture', 'balanced')}, {a.fps} fps{capture}, "
-              f"video budget {video_rate(a, self.size[0]) / 1e6:g} Mbit/s", flush=True)
+              f"video budget {video_rate(a, self.size[0]) / 1e6:g} Mbit/s; "
+              f"restart above {self.video_queue_frames} queued pictures", flush=True)
         if HIGH:
             import ctypes
             ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), HIGH)  # -1: this process
@@ -228,10 +313,19 @@ class Live:
                 stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, creationflags=HIGH)
         self.units, self.cur, self.at, self.ended, self.closed = collections.deque(), b"", 0, False, False
         self.lock = threading.Lock()
+        self.header_started = False
+        self.stream_header = b""
+        self.dropped_video = self.dropped_audio = 0
+        self.audio_max = getattr(a, "audio_queue_frames", 0)
+        self.audio_wait = self.audio_trimmed = 0
         self.made = self.most = self.starts = self.vwait = self.flushed = 0
-        self.t0 = self.last = time.time()
+        self.t0 = self.last = time.monotonic()
         self.ffmpeg = self.pack = None
-        self.vgap, self.agap, self.alast = [], [], 0  # s between pictures / sound frames since the last line (watch)
+        # Fixed-size diagnostic windows. FIFO policy and packet bytes are unchanged.
+        self.vgap, self.agap = collections.deque(maxlen=512), collections.deque(maxlen=512)
+        self.alast = None
+        self.queue_age = collections.deque(maxlen=512) if getattr(a, "queue_stats", False) else None
+        self.recovery = RecoveryStats() if self.queue_age is not None else None
         self.fps_text = None
         self.fps_thread = None
         if getattr(a, "overlay", False):
@@ -284,31 +378,15 @@ class Live:
 
     def spawn(self):
         a = self.a
-        fps = capture_fps(a)
-        gpu, vf, enc = video_options(a, self.size, self.letterbox)
-        if gpu:
-            src = ["-init_hw_device", "d3d11va=dx", "-init_hw_device", "qsv=qs@dx", "-filter_hw_device", "dx",
-                   "-filter_complex", f"ddagrab=framerate={fps}:draw_mouse=1,{vf}"]
-        elif getattr(a, "grab", "gdigrab") == "ddagrab":
-            src = ["-f", "lavfi", "-i", f"ddagrab=framerate={fps}:draw_mouse=1",
-                   "-map", "0:v", "-vf", "hwdownload,format=bgra," + vf]
-        else:
-            src = ["-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1"]
-            if getattr(a, "region", None):
-                x, y, size = a.region.split(",")
-                src += ["-offset_x", x, "-offset_y", y, "-video_size", size]
-            src += ["-i", f"title={a.title}" if getattr(a, "title", None) else "desktop",
-                    "-map", "0:v", "-vf", vf]
         self.ffmpeg = subprocess.Popen(
-            ["ffmpeg", "-loglevel", "error", "-fflags", "nobuffer", "-filter_threads", "2", *src,
-             *enc, "-flush_packets", "1", "-f", "mpeg2video", "-"],
+            capture_command(a, self.size, self.letterbox),
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, creationflags=HIGH)
         # the Windows build if it is there (tools/build_psvpack.bat): through WSL's pipes a picture took ~30 ms more
         exe = Path(__file__).with_name("psvpack.exe")
         pack = [str(exe)] if exe.exists() else ["wsl", "./tools/psvpack"]
         self.pack = subprocess.Popen([*pack, "-", "-", str(a.fps), "1"], stdin=self.ffmpeg.stdout,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, creationflags=HIGH)
-        self.last = time.time()
+        self.last = time.monotonic()
         self.starts += 1
 
     def kill(self):
@@ -335,27 +413,28 @@ class Live:
             self.spawn()
             late = False
             try:
-                unit = self.exactly(64)  # each psvpack's own header: the PS2 gets the first one only
-                if self.made:
-                    unit = b""
+                header = self.exactly(64)  # every capture produces its own header
+                with self.lock:
+                    if self.header_started and header != self.stream_header:
+                        raise ValueError("capture metadata changed midstream")
+                unit, needs_i = b"", True
                 while True:
                     head = self.exactly(8)
                     unit += head + self.exactly(struct.unpack_from("<I", head, 4)[0])
                     if head[:1] == b"P":
-                        with self.lock:
-                            self.units.append((1, unit))
-                            self.made += 1
-                            self.vwait += 1
-                            self.most = max(self.most, self.vwait)
-                            late = self.vwait > BEHIND and not self.closed
-                            if late:  # see BEHIND
-                                self.units.clear()
-                                self.vwait, self.flushed = 0, self.flushed + 1
-                        self.vgap.append(time.time() - self.last)
-                        self.last = time.time()
+                        fresh_i = needs_i
+                        if needs_i:
+                            # A V chunk starts with an 8-byte chunk header, then
+                            # the PS2V picture header with picture type at byte 10.
+                            if len(unit) < 32 or unit[0:1] != b"V" or unit[18] != 1:
+                                unit = b""
+                                continue
+                            needs_i = False
+                        late = self.enqueue_picture(header, unit, time.monotonic(), fresh_i=fresh_i)
                         unit = b""
                         if late:
-                            print(f"live: the PS2 was {BEHIND} pictures behind: they are dropped", flush=True)
+                            print(f"live: more than {self.video_queue_frames} pictures queued; restarting capture at a new I picture",
+                                  flush=True)
                             raise EOFError
             except (EOFError, OSError, ValueError):
                 pass
@@ -365,32 +444,108 @@ class Live:
                 time.sleep(0.5)
         self.ended = True
 
+    def enqueue_picture(self, header, unit, now, *, fresh_i=False):
+        with self.lock:
+            # A capture restart can discard every queued picture before any bytes
+            # reach fastsrv. Keep the header outside the discardable FIFO until read.
+            if not self.header_started:
+                self.stream_header = header
+            self.units.append((1, unit, now if self.queue_age is not None else None))
+            self.vgap.append(max(0, now - self.last))
+            self.last = now
+            self.made += 1
+            self.vwait += 1
+            self.most = max(self.most, self.vwait)
+            if self.vwait <= self.video_queue_frames or self.closed:
+                if fresh_i and self.recovery is not None and not self.closed:
+                    self.recovery.ready(now)
+                return False
+            if self.recovery is not None:
+                self.recovery.start(now)
+            # Only unstarted units may be removed. Preserve self.cur and let the
+            # reader start a fresh encoder instead of keeping orphaned P pictures.
+            self.dropped_video += self.vwait
+            if self.audio_max and self.header_started:
+                # Only opted-in recent audio is retained across a video restart.
+                # Leave any started unit alone; FIFO and chunk pairs stay intact.
+                self.units = collections.deque(unit for unit in self.units if not unit[0])
+            else:
+                self.dropped_audio += self.audio_wait
+                self.units.clear()
+                self.audio_wait = 0
+            self.vwait, self.flushed = 0, self.flushed + 1
+            return True
+
     def watch(self):  # a capture alive and silent for 2 s is as dead as one that left
         n = 0
         while not self.closed:
             time.sleep(0.5)
-            if time.time() - self.last > 2:
-                self.last = time.time()
+            now = time.monotonic()
+            with self.lock:
+                expired = now - self.last > 2
+                if expired:
+                    self.last = now
+            if expired:
                 self.kill()
             n += 1
-            if n % 10 == 0 and self.vgap:  # every 5 s: how evenly the PC makes them (a game takes its share of it)
-                v, a, self.vgap, self.agap = sorted(self.vgap), sorted(self.agap), [], []
-                print(f"live: {len(v)} pictures in 5 s, {sum(g > 0.05 for g in v)} of them over 50 ms after the one "
-                      f"before (longest {v[-1] * 1000:.0f} ms); sound frames at most {a[-1] * 1000 if a else 0:.0f} ms apart",
-                      flush=True)
+            if n % 10 == 0:
+                self.report_cadence()
+                self.report_recovery()
+
+    def report_cadence(self):
+        with self.lock:
+            v, a = tuple(self.vgap), tuple(self.agap)
+            self.vgap.clear()
+            self.agap.clear()
+            ages = tuple(self.queue_age) if self.queue_age is not None else ()
+            if self.queue_age is not None:
+                self.queue_age.clear()
+            waiting, resets = self.vwait, self.flushed
+        if v:  # every 5 s: how evenly the PC makes them (a game takes its share of it)
+            print(f"live: {len(v)} pictures in 5 s, {sum(g > 0.05 for g in v)} of them over 50 ms after the one "
+                  f"before (longest {max(v) * 1000:.0f} ms); sound frames at most {max(a, default=0) * 1000:.0f} ms apart",
+                  flush=True)
+        if ages:
+            print(f"live queue (host only): n={len(ages)} "
+                  f"p50={percentile_ms(ages, 50):.1f}ms p95={percentile_ms(ages, 95):.1f}ms "
+                  f"p99={percentile_ms(ages, 99):.1f}ms waiting={waiting} restarts={resets}",
+                  flush=True)
+
+    def report_recovery(self, final=False):
+        if self.recovery is None:
+            return
+        with self.lock:
+            if self.closed and not final:
+                return
+            samples, incomplete = self.recovery.snapshot(final)
+        if samples or incomplete:
+            p50, p95 = (f"{percentile_ms(samples, pct):.1f}ms" if samples else "n/a" for pct in (50, 95))
+            print(f"live recovery (host only): n={len(samples)} p50={p50} p95={p95} "
+                  f"incomplete={int(incomplete)}", flush=True)
+
+    def enqueue_audio(self, data, now):
+        with self.lock:
+            self.agap.append(0 if self.alast is None else now - self.alast)
+            self.alast = now
+            # Do not let audio overtake the stream header after a startup flush.
+            if self.header_started or self.vwait:
+                pad = -len(data) % 16
+                if self.audio_max and self.audio_wait >= self.audio_max:
+                    for i, unit in enumerate(self.units):
+                        if not unit[0]:
+                            del self.units[i]
+                            self.audio_wait -= 1
+                            self.audio_trimmed += 1
+                            break
+                self.units.append((0, struct.pack("<B3xI", ord("A"), len(data)) + data +
+                                   struct.pack("<B3xI", ord("P"), pad) + bytes(pad), now if self.audio_max else None))
+                self.audio_wait += 1
 
     def audio_reader(self):  # an MP2 frame -> an 'A' chunk and padding to 16 bytes, once the stream has begun
         try:
             while not self.closed:
                 d = self.asock.recv(4096)
-                now = time.time()
-                self.agap.append(now - (self.alast or now))
-                self.alast = now
-                if self.made:
-                    pad = -len(d) % 16
-                    with self.lock:
-                        self.units.append((0, struct.pack("<B3xI", ord("A"), len(d)) + d +
-                                           struct.pack("<B3xI", ord("P"), pad) + bytes(pad)))
+                self.enqueue_audio(d, time.monotonic())
         except OSError:
             pass
 
@@ -401,7 +556,18 @@ class Live:
                 if self.at >= len(self.cur):
                     if not self.units:
                         break
-                    video, self.cur = self.units.popleft()
+                    video, unit, enqueued = self.units.popleft()
+                    if not video:
+                        self.audio_wait -= 1
+                        if enqueued is not None and time.monotonic() - enqueued > self.audio_max * .024:
+                            self.audio_trimmed += 1
+                            continue
+                    self.cur = unit
+                    if video and not self.header_started:
+                        self.cur = self.stream_header + self.cur
+                        self.header_started = True
+                    if video and self.queue_age is not None and enqueued is not None:
+                        self.queue_age.append(max(0, time.monotonic() - enqueued))
                     self.at, self.vwait = 0, self.vwait - video
                 k = self.cur[self.at:self.at + n - len(d)]
                 self.at += len(k)
@@ -413,11 +579,14 @@ class Live:
             return d
 
     def close(self):
-        dt = time.time() - self.t0
+        dt = time.monotonic() - self.t0
         print(f"live: {self.made} pictures in {dt:.0f} s ({self.made / max(dt, 1e-3):.1f}/s), at most {self.most} waiting "
-              f"for the PS2 to take them, the capture started {self.starts} times, {self.flushed} of them to catch up",
+              f"for the PS2 to take them, the capture started {self.starts} times, {self.flushed} to catch up; "
+              f"catch-up discarded {self.dropped_video} queued video and {self.dropped_audio} queued audio units; "
+              f"audio queue trimmed {self.audio_trimmed} units",
               flush=True)
         self.closed = self.ended = True
+        self.report_recovery(final=True)
         self.kill()
         if self.audio:
             self.affmpeg.kill()
@@ -434,6 +603,8 @@ def add_args(ap):
     ap.add_argument("--rate", type=parse_rate, default="12M",
                     help="video budget (default 12M; capped at 5.5M SD / 16M HD)")
     ap.add_argument("--fps", type=int, default=30, choices=(24, 25, 30))
+    ap.add_argument("--gop-seconds", type=parse_gop_seconds, default=10.0,
+                    help="experimental I-frame interval in seconds, 0.25–10 (default: 10)")
     ap.add_argument("--title", help="one window instead of the desktop")
     ap.add_argument("--region", help="X,Y,WxH of the desktop (physical pixels) instead of all of it")
     ap.add_argument("--grab", default="gdigrab", choices=["gdigrab", "ddagrab"], help="how the screen is captured")
@@ -441,6 +612,14 @@ def add_args(ap):
                     help="mpeg2_qsv: Intel Quick Sync, when a game needs the CPU")
     ap.add_argument("--audio", action="store_true", help="what Windows plays, as MP2 (pip install soundcard numpy)")
     ap.add_argument("--audio-rate", default="192k")
+    ap.add_argument("--audio-queue-frames", type=int, choices=range(0, 11), default=0,
+                    help="experimental host queue: keep up to N fresh MP2 frames (24 ms each; 0 keeps legacy)")
+    ap.add_argument("--video-queue-frames", type=int, choices=range(4, BEHIND + 1), metavar="4..20", default=BEHIND,
+                    help="experimental: restart capture when queued video exceeds N whole pictures (default: 20)")
+    ap.add_argument("--queue-stats", action="store_true",
+                    help="log host pack-to-transport queue wait p50/p95/p99 (not console or display latency)")
+    ap.add_argument("--transport-stats", action="store_true",
+                    help="report UDP video resends and sender-to-cumulative-ACK age")
     ap.add_argument("--fps-counter", action="store_true", help="burn total and generated FPS into the picture")
 
 
@@ -450,7 +629,7 @@ def main():
     a = ap.parse_args()
     if not Path(__file__).with_name("psvpack.exe").exists():
         subprocess.run(["wsl", "true"], capture_output=True)  # WSL up before the first picture needs it (seconds, cold)
-    fastsrv.serve(8091, lambda what: Live(a), "live")
+    fastsrv.serve(8091, lambda what: Live(a), "live", transport_stats=a.transport_stats)
     print("waiting for the PS2 on UDP 8091", flush=True)
     while True:
         time.sleep(3600)

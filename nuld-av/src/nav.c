@@ -433,6 +433,26 @@ static int setup_front(int addr, const u32 *clutp)
 	return 1;
 }
 
+// Report the first rejected reservation before programming any GS display registers.
+static int reserve_gs(const char *name, int width, int height, int psm, int alignment)
+{
+	int address = graph_vram_allocate(width, height, psm, alignment);
+	if (address < 0)
+		nlog("nuld-av: GS VRAM allocation failed: %s (%dx%d, psm=%d, alignment=%d words) at %dx%d\n",
+		     name, width, height, psm, alignment, gs_w, gs_h);
+	return address;
+}
+
+static int reserve_gs_cluts(u32 clutp[5])
+{
+	for (int i = 0; i < 5; i++) {
+		int address = reserve_gs("color CLUT", 16, 16, GS_PSM_32, GRAPH_ALIGN_BLOCK);
+		if (address < 0) return 0;
+		clutp[i] = (u32)address;
+	}
+	return 1;
+}
+
 // 720p, the 32-bit frame (black), the band textures and CLUTs: 481 of the GS's 512 pages
 static int gs_setup(void)
 {
@@ -440,12 +460,12 @@ static int gs_setup(void)
 	u32 clutp[5];
 	graph_vram_clear();
 	// 736 lines: the frame takes whole 32-line page rows; allocated as 720, the Y texture landed on lines 704-719
-	fb_addr = graph_vram_allocate(1280, 736, GS_PSM_32, GRAPH_ALIGN_PAGE);
-	int ytex = graph_vram_allocate(640, 128, GS_PSM_8, GRAPH_ALIGN_PAGE);
-	int cbtex = graph_vram_allocate(640, 64, GS_PSM_8, GRAPH_ALIGN_PAGE);
-	int crtex = graph_vram_allocate(640, 64, GS_PSM_8, GRAPH_ALIGN_PAGE);
-	for (int i = 0; i < 5; i++) clutp[i] = graph_vram_allocate(16, 16, GS_PSM_32, GRAPH_ALIGN_BLOCK);
-	if (clutp[4] == (u32)-1 || crtex < 0) return 0;
+	int ytex, cbtex, crtex;
+	if ((fb_addr = reserve_gs("framebuffer", 1280, 736, GS_PSM_32, GRAPH_ALIGN_PAGE)) < 0 ||
+	    (ytex = reserve_gs("Y texture", 640, 128, GS_PSM_8, GRAPH_ALIGN_PAGE)) < 0 ||
+	    (cbtex = reserve_gs("Cb texture", 640, 64, GS_PSM_8, GRAPH_ALIGN_PAGE)) < 0 ||
+	    (crtex = reserve_gs("Cr texture", 640, 64, GS_PSM_8, GRAPH_ALIGN_PAGE)) < 0 ||
+	    !reserve_gs_cluts(clutp)) return 0;
 	make_cluts();
 	dma_channel_initialize(DMA_CHANNEL_GIF, NULL, 0);
 	dma_channel_wait(DMA_CHANNEL_GIF, 0);
@@ -479,14 +499,14 @@ static int gs_setup_sd(int w, int h)
 	sd_mode = 1, gs_w = w, gs_h = h;
 	int pal = h > 448;
 	graph_vram_clear();
-	sd_fb[0] = graph_vram_allocate(gs_w, gs_h, GS_PSM_32, GRAPH_ALIGN_PAGE);
-	sd_fb[1] = graph_vram_allocate(gs_w, gs_h, GS_PSM_32, GRAPH_ALIGN_PAGE);
-	int ytex = graph_vram_allocate(gs_w, gs_h, GS_PSM_8, GRAPH_ALIGN_PAGE);
-	int ch = (gs_h / 2 + 63) & ~63;
-	int cbtex = graph_vram_allocate(chroma_width(), ch, GS_PSM_8, GRAPH_ALIGN_PAGE);
-	int crtex = graph_vram_allocate(chroma_width(), ch, GS_PSM_8, GRAPH_ALIGN_PAGE);
-	for (int i = 0; i < 5; i++) clutp[i] = graph_vram_allocate(16, 16, GS_PSM_32, GRAPH_ALIGN_BLOCK);
-	if (sd_fb[0] < 0 || sd_fb[1] < 0 || ytex < 0 || cbtex < 0 || crtex < 0 || clutp[4] == (u32)-1) return 0;
+	int ytex, cbtex, crtex;
+	int cw = chroma_width(), ch = (gs_h / 2 + 63) & ~63;
+	if ((sd_fb[0] = reserve_gs("framebuffer0", gs_w, gs_h, GS_PSM_32, GRAPH_ALIGN_PAGE)) < 0 ||
+	    (sd_fb[1] = reserve_gs("framebuffer1", gs_w, gs_h, GS_PSM_32, GRAPH_ALIGN_PAGE)) < 0 ||
+	    (ytex = reserve_gs("Y texture", gs_w, gs_h, GS_PSM_8, GRAPH_ALIGN_PAGE)) < 0 ||
+	    (cbtex = reserve_gs("Cb texture", cw, ch, GS_PSM_8, GRAPH_ALIGN_PAGE)) < 0 ||
+	    (crtex = reserve_gs("Cr texture", cw, ch, GS_PSM_8, GRAPH_ALIGN_PAGE)) < 0 ||
+	    !reserve_gs_cluts(clutp)) return 0;
 	make_cluts();
 	graph_set_mode(GRAPH_MODE_INTERLACED, pal ? GRAPH_MODE_PAL : GRAPH_MODE_NTSC, GRAPH_MODE_FIELD, GRAPH_ENABLE);
 	graph_disable_output();

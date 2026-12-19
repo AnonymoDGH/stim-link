@@ -14,7 +14,10 @@ typedef struct {
 	int screen_type;  // ConfigParam.screenType: 0 = 4:3, 1 = full, 2 = 16:9
 	int video_output; // ConfigParam.videoOutput: 0 = RGB/SCART, 1 = component
 	int region_pal;   // ROM region
-	int width, height; // stream and framebuffer size: 1280x720, 640x448 or 640x512
+	int stream_w, stream_h;    // negotiated PS2V encoded dimensions
+	int surface_w, surface_h;  // menu framebuffer visible dimensions
+	int screen_w, screen_h;    // input dimensions to graph_set_screen (not CRT timing)
+	int crt_mode, interlace, field_mode, flicker_filter; // PS2SDK timing, separate from encoded size
 	int letterbox;    // SD 4:3: ask the PC for 16:9 content between black bars
 	const char *reason;
 } video_info;

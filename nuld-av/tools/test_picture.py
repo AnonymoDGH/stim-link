@@ -16,7 +16,8 @@ from types import SimpleNamespace
 
 import livesrv
 
-PACK = Path(__file__).with_name("psvpack.exe" if os.name == "nt" else "psvpack")
+PACK = (Path(os.environ["STIM_TEST_NATIVE_PACKER"]).resolve() if os.environ.get("STIM_TEST_NATIVE_PACKER")
+        else Path(__file__).with_name("psvpack.exe" if os.name == "nt" else "psvpack"))
 QSV = os.environ.get("STIM_TEST_QSV") == "1"
 PATTERN = ("testsrc2=size=1280x720:rate=30,drawgrid=w=37:h=41:t=2:color=white@0.45,format=bgra," +
            ",".join(f"drawbox={i * 256}:0:256:96:{c}:t=fill"
@@ -132,6 +133,28 @@ class Options(unittest.TestCase):
                               overlay=True,fps_text=str(text))
             gpu,vf,enc=livesrv.video_options(a,(1280,720),False)
             self.assertFalse(gpu); self.assertIn("drawtext=",vf)
+
+    def test_experimental_gop(self):
+        ap = argparse.ArgumentParser()
+        livesrv.add_args(ap)
+        for codec in ("mpeg2video", "mpeg2_qsv"):
+            for fps, value, expected in ((24, None, 240), (25, None, 250), (30, None, 300),
+                                         (25, "0.5", 13), (30, "0.25", 8), (30, "1", 30)):
+                args = ["--encoder", codec, "--fps", str(fps)]
+                if value is not None:
+                    args.extend(("--gop-seconds", value))
+                a = ap.parse_args(args)
+                _, _, enc = livesrv.video_options(a, (640, 448), False)
+                self.assertEqual(enc[enc.index("-g") + 1], str(expected))
+                self.assertEqual(enc[enc.index("-bf") + 1], "0")
+        a = ap.parse_args(["--gop-seconds", "0.5"])
+        a.fps, a.interpolate, a.interp_step = 60, True, 3
+        _, _, enc = livesrv.video_options(a, (640, 448), False)
+        self.assertEqual(livesrv.capture_fps(a), 20)
+        self.assertEqual(enc[enc.index("-g") + 1], "30")
+        for value in ("0", "0.24", "10.01", "nan", "inf", "x"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                livesrv.parse_gop_seconds(value)
 
     def test_encoder_contract(self):
         for encoder in ("mpeg2video", "mpeg2_qsv"):

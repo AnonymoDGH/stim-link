@@ -61,6 +61,9 @@ int nav_net_open_profile(unsigned int ip, int port, int kbs, int w, int h, int l
 // tuning: preset 0..6; motion 0 normal / 1 direct / 2 blend x2 / 3 blend x3 (NTSC 20->60) / 4 selective x2;
 // budget 0 auto / 1 boost / 2 stable / 3 light. counter 1 overlays total and generated FPS.
 int nav_net_open_tuned(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, int motion, int budget, int counter, nav_source *src);
+// Stim Link live is UDP-only; its TCP listener serves the HTTP menu.
+enum { NAV_NET_FAST_UNAVAILABLE = -5 };
+int nav_net_open_live_tuned(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, int motion, int budget, int counter, nav_source *src);
 // Any TCP server through netring.irx: connects, sends req (at most 43 characters, not starting with 'f') and gives
 // what comes until the server closes. For the small things a program fetches around a stream, an HTTP/1.0 GET for
 // one, without a second network stack on the EE. One stream at a time: this or nav_net_open.

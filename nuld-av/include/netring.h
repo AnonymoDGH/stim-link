@@ -8,6 +8,7 @@
 #define NETRING_CHUNK (32 << 10)
 
 enum { NR_START = 1, NR_ACK, NR_STOP };
+enum { NR_ERR_FAST_HOOK = -5 };
 
 // NR_START's argument, 64 bytes. Addresses are EE physical, 64-byte aligned; size is a multiple of NETRING_CHUNK.
 // ip / port in network order (sockaddr_in's); req is sent to the server once connected (netsrv.py: "KB/s\n")
