@@ -9,4 +9,6 @@ export GSKIT="${GSKIT:-$PS2DEV/gsKit}"
 export PATH="$PATH:$PS2DEV/bin:$PS2DEV/ee/bin:$PS2DEV/iop/bin:$PS2DEV/dvp/bin:$PS2SDK/bin"
 (cd nuld-av && make)
 (cd link && make)
-echo "Stim Link: link/link.elf built"
+mkdir -p dist
+cp link/link.elf dist/link.elf
+echo "Stim Link: dist/link.elf built"

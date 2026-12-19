@@ -15,22 +15,24 @@ PAY = 1408
 OUT = 32  # 45 KB: 4 MB/s still fit between two of the PS2's reports (8 ms)
 
 
-def serve(port, open_stream, name="fast"):
+def serve(port, open_stream, name="fast", allowed_ip=None):
     """open_stream(what) -> the stream, or None to refuse: a function read(n), or an object with read(n) and, if
     it likes, close(). read gives the next bytes: n of them; fewer when it wants the PS2 to have them at once (a live
     picture's end: keep those on multiples of 16 bytes of the stream); None for nothing yet; b"" at the end."""
-    threading.Thread(target=_run, args=(port, open_stream, name), daemon=True).start()
-
-
-def _run(port, open_stream, name):
     u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     u.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
     u.bind(("", port))
     u.setblocking(False)
+    threading.Thread(target=_run, args=(u, open_stream, name, allowed_ip), daemon=True).start()
+
+
+def _run(u, open_stream, name, allowed_ip):
     client = None  # the stream being sent
     while True:
         try:
-            data, addr = u.recvfrom(64)
+            data, addr = u.recvfrom(65535)
+            if len(data) > 64 or (allowed_ip and addr[0] != allowed_ip):
+                data = None
         except (BlockingIOError, ConnectionResetError):
             data = None
         now = time.perf_counter()
@@ -42,12 +44,19 @@ def _run(port, open_stream, name):
                 if client and client.addr == addr and client.req == data:
                     client.heard = now
                     continue
+                parts = data.split()
+                if len(parts) < 2 or parts[0] != b"fast" or not parts[1].isdigit():
+                    continue  # ignore a broken request without closing a running stream
                 if client:
                     client.report(name)
-                parts = data.split()
                 # "play" and any tokens after it (the PS2's Stim Link asks for a stream size: "play <once> WxH [l]")
                 what = " ".join(p.decode("latin-1") for p in parts[2:]) if len(parts) > 2 else ""
-                read = open_stream(what)
+                client = None
+                try:
+                    read = open_stream(what)
+                except (OSError, ValueError) as exc:
+                    print(f"{name}: capture setup failed: {exc}", flush=True)
+                    continue
                 client = _Client(addr, max(1, int(parts[1])) * 1024, read, now) if read else None
                 if client:
                     client.req = data
@@ -72,25 +81,29 @@ class _Client:
     def __init__(self, addr, rate, read, now):
         self.addr, self.rate = addr, rate
         self.read, self.close = getattr(read, "read", read), getattr(read, "close", None)
-        self.base = self.next = 0  # what it wants; what we send next
-        self.window, self.out, self.first = 32, {}, 0  # the datagrams from base on, kept to send again
+        self.base = self.next = self.high = 0  # what it wants; what we send next
+        self.window, self.out = 32, {}  # the datagrams from base on, kept to send again
         self.end = None  # the end marker's sequence, once the stream ran out
         self.t0, self.sent, self.moved, self.heard = now, 0, now, now
-        self.again, self.total = 0, 0
+        self.again, self.total, self.taken = 0, 0, 0
         self.pace, self.eased, self.due, self.last = rate, now, 0.0, now  # the pace now: eased off when datagrams are lost
         self.mark = (0, 0)
         self.back_at, self.back_when, self.last_tx = -1, now, now
-        self.said, self.said_at = (0, 0, 0), now  # base, total, again at the last line printed
+        self.said, self.said_at = (0, 0, 0, 0), now
         self.same = 0  # feedbacks in a row that want the same datagram while more are out
 
     def go_back(self, now):
         self.next, self.moved, self.again = self.base, now, self.again + 1
 
     def feedback(self, expect, window, flags, now):
+        # Reports can be reordered, even across streams on the same socket. A retry rewinds
+        # next, so bound ACKs by the highest sequence actually sent, not the retry cursor.
+        if not self.base <= expect <= self.high:
+            return
         self.heard = now
         if expect > self.base:
             for k in range(self.base, expect):
-                self.out.pop(k, None)
+                self.taken += len(self.out.pop(k)) - 6  # count payload only, including short live packets
             self.base, self.moved, self.same = expect, now, 0
             if self.next < expect:
                 self.next = expect
@@ -140,11 +153,11 @@ class _Client:
                     self.pace = min(self.rate, self.pace * 1.05)
             self.eased, self.mark = now, (self.total, self.base)
         if now - self.said_at > 5:  # how it goes, every 5 s
-            b, t, a = self.said
-            print(f"{self.addr[0]}: took {(self.base - b) * PAY / 1024 / (now - self.said_at):.0f} KB/s, "
+            b, t, a, taken = self.said
+            print(f"{self.addr[0]}: took {(self.taken - taken) / 1024 / (now - self.said_at):.0f} KB/s, "
                   f"{self.total - t} datagrams sent for {self.base - b} taken, again from a gap {self.again - a} times, "
                   f"pace {self.pace / 1024:.0f} KB/s, window {self.window}", flush=True)
-            self.said, self.said_at = (self.base, self.total, self.again), now
+            self.said, self.said_at = (self.base, self.total, self.again, self.taken), now
         did = False
         self.due += (now - self.last) * self.pace
         self.last, due = now, self.due
@@ -165,6 +178,9 @@ class _Client:
             except OSError:
                 break
             self.next, self.sent, self.total, did = self.next + 1, self.sent + PAY, self.total + 1, True
+            if self.high == self.base:  # first packet after an idle source: start its own ACK timeout
+                self.moved = now
+            self.high = max(self.high, self.next)
             self.last_tx = now
         return did
 
@@ -173,5 +189,5 @@ class _Client:
             self.close()
         dt = max(time.perf_counter() - self.t0, 1e-3)
         print(f"{self.addr[0]}: {name} asked {self.rate >> 10} KB/s: it took {self.base} datagrams in {dt:.1f} s = "
-              f"{self.base * PAY / 1024 / dt:.0f} KB/s; {self.total} sent, sent again from a gap {self.again} times, "
+              f"{self.taken / 1024 / dt:.0f} KB/s; {self.total} sent, sent again from a gap {self.again} times, "
               f"pace at the end {self.pace / 1024:.0f} KB/s", flush=True)

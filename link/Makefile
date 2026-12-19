@@ -1,4 +1,4 @@
-# make       -> link.elf (NULD Link: the PS2 as a streaming client of the PC)
+# make       -> link.elf (Stim Link: the PS2 as a streaming client of the PC)
 # make test  -> host selftests of the shared pieces (gfx, ini, net)
 #
 # nuld-av (github.com/danielnuld/nuld-av), built, beside this folder: the player, its netring.irx and, for
@@ -7,7 +7,7 @@ NULDAV ?= ../nuld-av
 EE_BIN = link.elf
 IRX_FILES = iomanX fileXio sio2man mcman mcserv freepad libsd audsrv bdm bdmfs_fatfs usbd_mini usbmass_bd_mini ps2dev9 netman \
 	smap ps2ip_nm ps2ips netring
-EE_OBJS = link.o video.o splash.o logo_data.o iop.o gfx.o font_data.o ui_data.o ini.o net.o $(IRX_FILES:=_irx.o)
+EE_OBJS = link.o video.o splash.o menu.o iop.o gfx.o font_data.o ui_data.o ini.o net.o $(IRX_FILES:=_irx.o)
 EE_LIBS = -L$(NULDAV) -lnuldav -L$(PS2SDK)/ports/lib -lnetman -lps2ips -lmad -laudsrv \
 	-lcdvd -lmc -lfont -lpacket -ldma -lgraph -ldraw -lpad -lfileXio -lpatches -lc
 EE_INCS += -I$(NULDAV)/include -I$(PS2SDK)/ports/include # libmad (link.c): ps2sdk ports
@@ -16,6 +16,9 @@ all: $(EE_BIN)
 	$(EE_STRIP) --strip-all $(EE_BIN)
 
 link.elf: $(NULDAV)/libnuldav.a
+link.o splash.o menu.o: menu.h
+link.o gfx.o video.o: video.h
+menu.o gfx.o font_data.o: gfx.h
 
 %_irx.c:
 	$(PS2SDK)/bin/bin2c $(PS2SDK)/iop/irx/$*.irx $@ $*_irx

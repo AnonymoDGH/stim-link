@@ -1,3 +1,5 @@
+> Documento del proyecto original. Para instalar y usar Stim Link consulta el [manual actual](../README.md).
+
 # NULD Link
 
 The PlayStation 2 as a streaming client of your PC: the PC captures its screen and encodes it, the PS2 decodes it on

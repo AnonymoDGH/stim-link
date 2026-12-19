@@ -1,3 +1,5 @@
+> Documento del proyecto original. Para instalar y usar Stim Link consulta el [manual actual](../README.md).
+
 # nuld-av
 
 720p video with sound on an unmodified PlayStation 2: 1280x720, up to 30 pictures a second, 32-bit colour, from a

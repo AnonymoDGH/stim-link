@@ -119,8 +119,9 @@ int main(void)
 	ini_set(&d, "SLUS-21376", "video", "nativo");
 	ini_set(&d, "SLUS-21376", "gc", NULL);                             // remove
 	assert(d.n == 3 && !strcmp(ini_get(&d, "SLUS-21376", "gc", "-"), "-"));
-	assert(ini_save(&d, "/tmp/orbit_ini_test.ini", "; test\n") && ini_load(&e, "/tmp/orbit_ini_test.ini"));
+	assert(ini_save(&d, "stim_ini_test.ini", "; test\n") && ini_load(&e, "stim_ini_test.ini"));
 	assert(e.n == 3 && !strcmp(ini_get(&e, "SLUS-21376", "video", ""), "nativo"));
+	remove("stim_ini_test.ini");
 	puts("ini selftest ok");
 	return 0;
 }

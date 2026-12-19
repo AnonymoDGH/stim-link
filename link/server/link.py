@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NULD Link, the PC side: sends the screen to the PS2 and turns its pad into an Xbox 360 controller.
+"""Stim Link, the PC side (based on NULD Link by Daniel Noé): sends the screen to the PS2 and turns its pad into an Xbox 360 controller.
 
   python server/link.py                    # the desktop, 1280x720 at 30 pictures a second, 12 Mbit/s, on the GPU
   python server/link.py --grab gdigrab --encoder mpeg2video   # without an Intel GPU
@@ -15,15 +15,16 @@ stream. Without soundcard there is no audio.
 Pad: UDP port 8098, 16 bytes per packet from the PS2 (link.c pad_pkt): "OLK1", sequence, buttons, lx, ly, rx, ry.
 The pad needs the ViGEmBus driver (github.com/nefarius/ViGEmBus/releases) and `pip install vgamepad`; without
 vgamepad the packets are counted and not applied.
-Catalog (the PS2's menu), HTTP on TCP 8099: GET /catalog = one "SOURCE\tTitle" line per installed game (Epic, Steam),
+Catalog (the PS2's menu), HTTP on TCP 8099: GET /catalog = one "SOURCE\tTitle" line per installed game (Roblox Player, Epic, Steam, GFN),
 read from the launchers' own files at each request; GET /cover/<n> = its cover as 256x368 CT16 (RGB555, bit 15 set,
-little-endian, what gfx_image draws), 404 without one; GET /launch/<n> opens it through the launcher's URI.
+little-endian, what gfx_image draws), with a local title card if missing; GET /launch/<n> opens the catalog entry.
 Needs ffmpeg in PATH and nuld-av (github.com/danielnuld/nuld-av) beside this repository, or --nuldav <its folder>,
 with its tools/psvpack.exe built (tools/build_psvpack.bat there).
 """
 import argparse
 import base64
 import io
+import ipaddress
 import json
 import os
 import re
@@ -35,6 +36,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from http import HTTPStatus
 from pathlib import Path
 
 PAD = struct.Struct("<4sIHBBBBxx") # link.c pad_pkt: 16 bytes, little-endian
@@ -49,11 +51,45 @@ XBOX = [(CROSS, "XUSB_GAMEPAD_A"), (CIRCLE, "XUSB_GAMEPAD_B"), (SQUARE, "XUSB_GA
 
 
 def axis(v, invert=False):
-    """A PS2 stick byte (0..255, 128 centre, 0 = up) to an Xbox axis (-32768..32767, positive = up)."""
-    x = (v - 128) * 258
-    if invert:
-        x = -x
-    return max(-32768, min(32767, x))
+    """A PS2 stick byte (0..255, 128 centre, 0 = up) to an Xbox axis (-32768..32767, positive = up).
+    Deadzone and recentre: real pads often rest at 123..127 rather than exactly 128, which left the virtual
+    stick slightly tilted at rest (camera/character drift in games)."""
+    d = v - 128
+    DEAD = 10
+    if abs(d) <= DEAD:
+        return 0
+    if d > 0:
+        x = (d - DEAD) * 32767 // (127 - DEAD)
+    else:
+        x = (d + DEAD) * 32767 // (128 - DEAD)
+    x = max(-32768, min(32767, x))
+    return -x if invert else x
+
+
+def roblox_games():
+    """Use the installed Player shortcut. Roblox updates change the versioned executable path."""
+    if sys.platform != "win32":
+        return []
+    programs = "Microsoft/Windows/Start Menu/Programs/Roblox"
+    for var, folder in (("APPDATA", programs), ("PROGRAMDATA", programs),
+                        ("USERPROFILE", "Desktop"), ("PUBLIC", "Desktop")):
+        base = os.environ.get(var)
+        if base:
+            shortcut = Path(base, folder, "Roblox Player.lnk")
+            if shortcut.is_absolute() and shortcut.is_file():
+                return [("roblox", "Roblox Player", str(shortcut), None)]
+    return []
+
+
+def catalog():
+    """Keep the local shortcut within the PS2's first 24 slots, even with a large library."""
+    installed = []
+    for source in (epic_games, steam_games, gfn_games):
+        try:
+            installed.extend(game for game in source() if isinstance(game[1], str) and game[1].strip())
+        except (OSError, ValueError, LookupError, TypeError, AttributeError) as e:
+            print(f"link: {source.__name__}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+    return roblox_games() + sorted(installed, key=lambda game: game[1].casefold())
 
 
 EPIC = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "Epic/EpicGamesLauncher/Data")
@@ -136,7 +172,7 @@ def gfn_games():
                 title = re.sub(r"[®™]", "", o["title"]).strip()
                 route = f"#?cmsId={mine[0]['id']}&launchSource=External&shortName={title}&parentGameId={o['id']}"
                 out.append(("GFN", title, [str(home / "CEF/GeForceNOW.exe"), "--url-route=" + route],
-                            steam_cover(title) or (o.get("images") or {}).get("HERO_IMAGE")))
+                            (o.get("images") or {}).get("HERO_IMAGE")))
             for x in o.values():
                 walk(x)
     for f in sorted((home / "CefCache/Default/Service Worker/CacheStorage").glob("*/*/*_0"), key=os.path.getmtime):
@@ -156,12 +192,12 @@ def steam_cover(name):
     """A game's tall cover from Steam's shop by its name (the first match of its search), or None."""
     if name not in found:
         try:
-            q = urllib.request.urlopen("https://store.steampowered.com/api/storesearch/?cc=us&l=en&term=" +
-                                       urllib.parse.quote(name), timeout=8).read()
-            items = json.loads(q).get("items", [])
+            url = "https://store.steampowered.com/api/storesearch/?cc=us&l=en&term=" + urllib.parse.quote(name)
+            with urllib.request.urlopen(url, timeout=2) as response:
+                items = json.load(response).get("items", [])
             found[name] = f"https://cdn.cloudflare.steamstatic.com/steam/apps/{items[0]['id']}/library_600x900.jpg" if items else None
-        except (OSError, ValueError, KeyError):
-            return None  # asked again at the next catalog
+        except (OSError, ValueError, LookupError, TypeError, AttributeError):
+            return None
     return found[name]
 
 
@@ -170,16 +206,67 @@ COVER_W, COVER_H = 256, 368 # cover.h COVER_W x COVER_H, as the launcher's big c
 
 def c16(src):
     """A cover (URL or file) -> 256x368 CT16 bytes: cropped to fill, Lanczos, 4x4 ordered dither to RGB555."""
-    import numpy as np
     from PIL import Image, ImageOps
-    data = urllib.request.urlopen(src, timeout=15).read() if str(src).startswith("http") else Path(src).read_bytes()
-    im = ImageOps.fit(Image.open(io.BytesIO(data)).convert("RGB"), (COVER_W, COVER_H), Image.LANCZOS)
+    if str(src).startswith(("https://", "http://")):
+        with urllib.request.urlopen(src, timeout=3) as response:
+            data = response.read()
+    else:
+        data = Path(src).read_bytes()
+    with Image.open(io.BytesIO(data)) as image:
+        return ct16(ImageOps.fit(image.convert("RGB"), (COVER_W, COVER_H), Image.LANCZOS))
+
+
+def ct16(im):
+    import numpy as np
     bayer = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16 - 0.5
     v = np.clip(np.round(np.asarray(im, float) / 8 + np.tile(bayer, (COVER_H // 4, COVER_W // 4))[..., None]), 0, 31).astype(np.uint16)
     return (0x8000 | v[..., 0] | v[..., 1] << 5 | v[..., 2] << 10).astype("<u2").tobytes()
 
 
-games, covers = [], {} # the last /catalog; covers by source URL / path, converted once per run
+def title_card(platform, title):
+    """Local artwork for games without a cover. No lookup or file on disk."""
+    import textwrap
+    from PIL import Image, ImageDraw, ImageFont
+    accent = {"roblox": "#3864fa", "STEAM": "#177ea1", "GFN": "#467528"}.get(platform, "#6745ba")
+    im = Image.new("RGB", (COVER_W, COVER_H), "#10131c")
+    draw = ImageDraw.Draw(im)
+    for x in range(-160, COVER_W, 48):
+        draw.polygon([(x, 184), (x + 32, 184), (x + 188, 0), (x + 156, 0)], fill=accent)
+    try:
+        font = ImageFont.truetype("segoeuib.ttf", 29)
+    except OSError:
+        font = ImageFont.load_default()
+    text = "\n".join(textwrap.wrap(title, width=13, max_lines=4, placeholder="..."))
+    box = draw.multiline_textbbox((0, 0), text, font=font, spacing=6)
+    if box[2] > box[0] and box[3] > box[1]:
+        label = Image.new("L", (box[2] - box[0], box[3] - box[1]))
+        ImageDraw.Draw(label).multiline_text((-box[0], -box[1]), text, font=font, fill=255, spacing=6)
+        label.thumbnail((COVER_W - 36, 116), Image.LANCZOS)
+        im.paste("white", (18, 206, 18 + label.width, 206 + label.height), label)
+    draw.text((18, COVER_H - 30), platform.upper(), fill="#cad3ed")
+    return ct16(im)
+
+
+def game_cover(game):
+    platform, title, _, src = game
+    key = (platform, title, src)
+    if key not in covers:
+        # Defer network requests until the PS2 actually asks for this cover.
+        tall = steam_cover(title) if platform == "GFN" and src else None
+        for candidate in (tall, src):
+            if not candidate:
+                continue
+            try:
+                covers[key] = c16(candidate)
+                break
+            except (OSError, ValueError, SyntaxError) as e:
+                print(f"link: cover {title}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        else:
+            covers[key] = title_card(platform, title)
+    return covers[key]
+
+
+games, covers = [], {}  # indices refer to the last /catalog
 
 
 def windows():
@@ -214,7 +301,7 @@ def exe(pid):
     return os.path.basename(b.value).lower()
 
 
-def to_front(before, seconds=120):
+def to_front(before, seconds=120, player_only=False):
     """A game launched from here opens behind whatever has the keyboard: Windows gives the foreground only to what
     the user started. For two minutes, each new window (the splash, then the game) is brought to the front; not the
     launchers' own. A tap of Alt first: it is what lets a background process call SetForegroundWindow."""
@@ -224,13 +311,44 @@ def to_front(before, seconds=120):
     while time.time() < end:
         time.sleep(0.5)
         for h, pid in windows().items():
-            if h not in before and not exe(pid).startswith(("epicgameslauncher", "steam", "explorer")):
+            if h in before:
+                continue
+            program = exe(pid)
+            if player_only and program != "robloxplayerbeta.exe":
+                continue
+            if not program.startswith(("epicgameslauncher", "steam", "explorer")):
                 before[h] = pid
                 u.keybd_event(0x12, 0, 0, 0), u.keybd_event(0x12, 0, 2, 0)
                 if u.IsIconic(h):
                     u.ShowWindow(h, 9)
                 u.SetForegroundWindow(h)
-                print(f"link: {exe(pid)} to the front", flush=True)
+                print(f"link: {program} to the front", flush=True)
+                if player_only:
+                    return
+
+
+def reply(c, code, body=b""):
+    head = f"HTTP/1.1 {code} {HTTPStatus(code).phrase}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+    c.sendall(head.encode() + body)
+
+
+def launch(game):
+    platform, title, how, _ = game
+    print(f"link: launching {title}", flush=True)
+    before = windows()
+    if platform in ("GFN", "roblox"):  # the app may already have a window
+        target = "geforcenow" if platform == "GFN" else "robloxplayerbeta.exe"
+        others = {h: p for h, p in before.items() if not exe(p).startswith(target)}
+        if platform == "roblox" and len(others) != len(before):
+            # Keep the existing session instead of starting Player again.
+            threading.Thread(target=to_front, args=(others,), kwargs={"player_only": True}, daemon=True).start()
+            return
+        before = others
+    if isinstance(how, list):
+        subprocess.Popen(how)
+    else:
+        os.startfile(how)
+    threading.Thread(target=to_front, args=(before,), kwargs={"player_only": platform == "roblox"}, daemon=True).start()
 
 
 def small(c, path):
@@ -239,37 +357,49 @@ def small(c, path):
     body, code = b"", 200
     try:
         if path == "/catalog":
-            games = sorted(epic_games() + steam_games() + gfn_games(), key=lambda g: g[1].lower())
-            body = "".join(f"{src}\t{name}\n" for src, name, _, _ in games).encode("utf-8")
-            print(f"link: catalog, {len(games)} games: {', '.join(g[1] for g in games)}", flush=True)
+            games = catalog()
+            body = "".join(f"{src}\t{' '.join(name.split())}\n" for src, name, _, _ in games).encode("utf-8")
+            print(f"link: catalog, {len(games)} games", flush=True)
         elif path == "/cover/pc":  # the desktop's card: this PC's wallpaper
             try:
                 import winreg
-                wall = winreg.QueryValueEx(winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop"), "WallPaper")[0]
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop") as key:
+                    wall = winreg.QueryValueEx(key, "WallPaper")[0]
                 body = c16(wall)
-            except Exception:  # no wallpaper, not Windows, not an image: the drawn card
+            except (ImportError, OSError, ValueError, SyntaxError):
+                code = 404  # no wallpaper: let the console draw its localized Desktop card
+        elif m := re.fullmatch(r"/(cover|launch)/([0-9]{1,9})", path):
+            index = int(m[2])
+            if index >= len(games):
                 code = 404
-        elif m := re.fullmatch(r"/cover/(\d+)", path):
-            src = games[int(m[1])][3]
-            if src and src not in covers:
-                covers[src] = c16(src)
-            body = covers[src] if src else b""
-            code = 200 if body else 404
-        elif m := re.fullmatch(r"/launch/(\d+)", path):
-            print(f"link: launching {games[int(m[1])][1]}", flush=True)
-            before = windows()
-            if games[int(m[1])][0] == "GFN":  # its window may be open already, behind: that one too
-                before = {h: p for h, p in before.items() if not exe(p).startswith("geforcenow")}
-            how = games[int(m[1])][2]
-            subprocess.Popen(how) if isinstance(how, list) else os.startfile(how)
-            threading.Thread(target=to_front, args=(before,), daemon=True).start()
+            elif m[1] == "cover":
+                body = game_cover(games[index])
+            else:
+                launch(games[index])
         else:
             code = 404
-    except Exception as e: # an index past the catalog, a cover that would not download or decode...
+    except Exception as e:
         print(f"link: {path}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-        body, code = b"", 404
-    head = f"HTTP/1.1 {code} {'OK' if code == 200 else 'Not Found'}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
-    c.sendall(head.encode() + body)
+        body, code = b"", 500
+    reply(c, code, body)
+
+
+def request(c):
+    """Read one complete, bounded request before acting on it."""
+    req = bytearray()
+    while b"\r\n\r\n" not in req:
+        if len(req) >= 8192:
+            return reply(c, 431)
+        data = c.recv(min(1024, 8192 - len(req)))
+        if not data:
+            return reply(c, 400)
+        req.extend(data)
+    parts = req.partition(b"\r\n")[0].split()
+    if len(parts) != 3 or parts[2] not in (b"HTTP/1.0", b"HTTP/1.1"):
+        return reply(c, 400)
+    if parts[0] != b"GET":
+        return reply(c, 405)
+    small(c, parts[1].decode("latin-1"))
 
 
 def serve(a):
@@ -282,19 +412,14 @@ def serve(a):
     print(f"link: waiting for the PS2 on {a.port} (menu: TCP, video: UDP) and udp {a.pad_port} (pad)", flush=True)
     while True:
         c, peer = srv.accept()
-        c.settimeout(5)
-        req = b""
-        try:
-            while b"\r\n\r\n" not in req:
-                d = c.recv(1024)
-                if not d:
-                    break
-                req += d
-            if req.startswith(b"GET "):
-                small(c, req.split()[1].decode("latin-1"))
-        except OSError:
-            pass
-        c.close() # the PS2 reads until this (HTTP/1.0)
+        with c:
+            if a.client and peer[0] != a.client:
+                continue
+            c.settimeout(5)
+            try:
+                request(c)
+            except OSError:
+                pass  # the menu client disconnected or timed out
 
 
 def pad_server(a, stats):
@@ -304,36 +429,58 @@ def pad_server(a, stats):
     except Exception as e: # not installed, or no ViGEmBus driver
         print(f"link: pad not applied ({e}); pip install vgamepad and the ViGEmBus driver", file=sys.stderr)
         pad = B = None
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("0.0.0.0", a.pad_port))
-    s.settimeout(1.0)
-    last_seq, held = None, False
-    while True:
-        try:
-            data, _ = s.recvfrom(64)
-        except socket.timeout:
-            if pad and held: # the PS2 went quiet: release everything
-                pad.reset(), pad.update()
-                held = False
-            continue
-        if len(data) != PAD.size or data[:4] != b"OLK1":
-            stats["bad"] += 1
-            continue
-        _, seq, btn, lx, ly, rx, ry = PAD.unpack(data)
-        stats["pkts"] += 1
-        if last_seq is not None and seq != (last_seq + 1) & 0xFFFFFFFF:
-            stats["lost"] += 1
-        last_seq = seq
-        if not pad:
-            continue
-        for bit, name in XBOX:
-            (pad.press_button if btn & bit else pad.release_button)(button=getattr(B, name))
-        pad.left_trigger(value=255 if btn & L2 else 0)
-        pad.right_trigger(value=255 if btn & R2 else 0)
-        pad.left_joystick(x_value=axis(lx), y_value=axis(ly, True))
-        pad.right_joystick(x_value=axis(rx), y_value=axis(ry, True))
-        pad.update()
-        held = True
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("0.0.0.0", a.pad_port))
+        receive_pad(s, stats, pad, B, a.client)
+
+
+PAD_TIMEOUT = 0.25  # ~15 missed reports at 60 Hz
+
+
+def receive_pad(s, stats, pad, B, allowed_ip=None):
+    """Only a fresh OLK1 report can extend the deadline, even if the socket never goes idle."""
+    last_seq = None
+    deadline = 0
+    try:
+        while True:
+            now = time.monotonic()
+            if last_seq is not None and now >= deadline:
+                if pad:
+                    pad.reset()
+                    pad.update()
+                last_seq = None  # a rebooted PS2 starts over at sequence zero
+            s.settimeout(deadline - now if last_seq is not None else 1.0)
+            try:
+                data, addr = s.recvfrom(65535)  # Windows raises WSAEMSGSIZE for truncated datagrams
+            except (socket.timeout, ConnectionResetError):
+                continue
+            if allowed_ip and addr[0] != allowed_ip:
+                continue
+            if len(data) != PAD.size or data[:4] != b"OLK1":
+                stats["bad"] += 1
+                continue
+            _, seq, btn, lx, ly, rx, ry = PAD.unpack(data)
+            if last_seq is not None:
+                delta = (seq - last_seq) & 0xFFFFFFFF
+                if not 0 < delta < 0x80000000:  # duplicate or late: never undo a release
+                    stats["bad"] += 1
+                    continue
+                stats["lost"] += delta - 1
+            stats["pkts"] += 1
+            last_seq, deadline = seq, time.monotonic() + PAD_TIMEOUT
+            if not pad:
+                continue
+            for bit, name in XBOX:
+                (pad.press_button if btn & bit else pad.release_button)(button=getattr(B, name))
+            pad.left_trigger(value=255 if btn & L2 else 0)
+            pad.right_trigger(value=255 if btn & R2 else 0)
+            pad.left_joystick(x_value=axis(lx), y_value=axis(ly, True))
+            pad.right_joystick(x_value=axis(rx), y_value=axis(ry, True))
+            pad.update()
+    finally:
+        if pad and last_seq is not None:
+            pad.reset()
+            pad.update()
 
 
 def report(stats):
@@ -345,12 +492,20 @@ def report(stats):
         last = n
 
 
+PICTURES = {"q1": "balanced", "q2": "detail", "q3": "smooth", "q4": "classic"}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--nuldav", default=str(Path(__file__).resolve().parents[2] / "nuld-av"), help="the nuld-av folder")
+    ap.add_argument("--client", type=lambda value: str(ipaddress.IPv4Address(value)),
+                    help="only accept menu, pad and video requests from this PS2 IPv4 address")
     ap.add_argument("--port", type=int, default=8099, help="the PS2's menu (TCP) and video (UDP) port")
     ap.add_argument("--pad-port", type=int, default=8098, help="UDP port the PS2 sends the pad to")
     ap.add_argument("--no-audio", dest="audio", action="store_false", help="video only")
+    ap.add_argument("--picture", choices=list(PICTURES.values()), default="balanced",
+                    help="video picture preset (default: balanced)")
+    ap.add_argument("--no-letterbox", action="store_true", help="ignore the PS2's 4:3 flag (16:9 TV set to Full)")
     a, rest = ap.parse_known_args()
     sys.path.insert(0, str(Path(a.nuldav) / "tools"))
     try:
@@ -362,8 +517,10 @@ def main():
     livesrv.add_args(live) # --rate, --fps, --title, --region, --grab, --encoder, --audio-rate
     # the GPU captures, scales and encodes (Desktop Duplication, Quick Sync): what a game leaves of the CPU is not
     # enough for gdigrab and the software encoder (console tests with Fortnite, 2026-11-15/16)
-    live.set_defaults(grab="ddagrab", encoder="mpeg2_qsv")
+    live.set_defaults(grab="ddagrab", encoder="mpeg2_qsv", fps=None)
     v = live.parse_args(rest)
+    if getattr(v, "title", None) or getattr(v, "region", None):
+        v.grab = "gdigrab"
     v.audio = a.audio
     if v.audio:
         try:
@@ -374,10 +531,12 @@ def main():
     stats = {"pkts": 0, "lost": 0, "bad": 0}
     threading.Thread(target=pad_server, args=(a, stats), daemon=True).start()
     threading.Thread(target=report, args=(stats,), daemon=True).start()
+
     def make_live(what):
-        """One stream per PS2 request. "play [once] [WxH] [l]": Stim Link asks for 640x448 / 640x512 on SD
+        """One stream per PS2 request. "play [once] [WxH] [l] [q1..q4] [k5..k25]": Stim Link asks for 640x448 / 640x512 on SD
         outputs and adds l for 4:3 TVs; an older PS2 (or none of those tokens) gets 1280x720 as before."""
         vv = argparse.Namespace(**vars(v))
+        vv.picture = a.picture
         vv.size, vv.letterbox = (1280, 720), False
         for tok in what.split()[1:]:
             m = re.fullmatch(r"(\d+)x(\d+)", tok)
@@ -385,12 +544,21 @@ def main():
                 sz = (int(m[1]), int(m[2]))
                 if sz in ((1280, 720), (640, 448), (640, 512)):
                     vv.size = sz
+            elif re.fullmatch(r"k[0-9]{1,2}", tok) and 5 <= int(tok[1:]) <= 25:
+                # Leave bandwidth for PS2V overhead, audio, retries and pad traffic.
+                vv.rate = min(vv.rate, int(tok[1:]) * 550_000)
+            elif tok in PICTURES:
+                vv.picture = PICTURES[tok]
             elif tok == "l":
                 vv.letterbox = True
-        print(f"link: video {vv.size[0]}x{vv.size[1]}{' letterbox' if vv.letterbox else ''}", flush=True)
+        # PAL fields arrive at 50 Hz: two fields per picture at 25 fps.
+        vv.fps = getattr(v, "fps", None) or (25 if vv.size == (640, 512) else 30)
+        if a.no_letterbox:
+            vv.letterbox = False
+        print(f"link: video {vv.size[0]}x{vv.size[1]}{' letterbox' if vv.letterbox else ''} {vv.picture}", flush=True)
         return livesrv.Live(vv)
 
-    fastsrv.serve(a.port, make_live, "link video")
+    fastsrv.serve(a.port, make_live, "link video", allowed_ip=a.client)
     try:
         serve(a)
     except KeyboardInterrupt:

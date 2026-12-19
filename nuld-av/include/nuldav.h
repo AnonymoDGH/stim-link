@@ -56,6 +56,8 @@ int nav_net_open(unsigned int ip, int port, int kbs, nav_source *src);
 // 640x448 (NTSC 480i) / 640x512 (PAL 576i) for SD. letterbox: 16:9 content between black bars for a 4:3 TV.
 // A server that ignores the extra request tokens still sends its default 1280x720 stream.
 int nav_net_open_size(unsigned int ip, int port, int kbs, int w, int h, int letterbox, nav_source *src);
+// Optional Stim Link preset, 0 = host default, 1..4 = balanced, detail, smooth, classic.
+int nav_net_open_profile(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, nav_source *src);
 // Any TCP server through netring.irx: connects, sends req (at most 43 characters, not starting with 'f') and gives
 // what comes until the server closes. For the small things a program fetches around a stream, an HTTP/1.0 GET for
 // one, without a second network stack on the EE. One stream at a time: this or nav_net_open.

@@ -1,11 +1,11 @@
 """The PC's screen, live, to nuld-av on a PS2 (nav_net_open + nav_play_live), on UDP port 8091.
 
-When the PS2 asks, ffmpeg starts capturing the screen (gdigrab, Windows), scales it to 1280x720 and encodes MPEG-2
+When the PS2 asks, ffmpeg starts capturing the screen (gdigrab, Windows), scales it to the requested size and encodes MPEG-2
 with I and P pictures; tools/psvpack repacks each picture as it leaves the encoder and it goes to the PS2 at once by
 netring.irx's fast path (tools/fastsrv.py). When the PS2 leaves, both stop. With --audio, what Windows plays goes
 along as MP2 ('A' chunks, for nav_live_audio): `pip install soundcard numpy`.
 
-usage: python tools/livesrv.py [--rate 12M] [--fps 30] [--title "a window's title"] [--audio]
+usage: python tools/livesrv.py [--picture balanced] [--rate 12M] [--fps 30] [--title "a window's title"] [--audio]
        (tools/psvpack.exe if it is there: tools/build_psvpack.bat; else ./tools/psvpack through WSL, run from the
        project folder. ffmpeg in PATH)
 """
@@ -57,10 +57,86 @@ BEHIND = 20
 HIGH = getattr(subprocess, "HIGH_PRIORITY_CLASS", 0)
 
 
+PICTURES = ("balanced", "detail", "smooth", "classic")
+
+
+def parse_rate(value):
+    """As before, a bare number means Mbit/s. Validate before starting the capture thread."""
+    text = str(value).lower()
+    try:
+        mbps = float(text[:-1] if text.endswith(("k", "m")) else text)
+        if text.endswith("k"):
+            mbps /= 1000
+        if 0.5 <= mbps <= 100:
+            return round(mbps * 1_000_000)
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("expected a video rate from 0.5M to 100M, e.g. 5M or 4500k")
+
+
+def video_rate(a, width):
+    # MPEG-2 budget, before PS2V side data (~6%), MP2, UDP overhead, feedback and retries.
+    # Leave room for bursts on 10 Mbit/s half duplex in SD. HD assumes the 2600 KiB/s fast path.
+    bits = a.rate if isinstance(a.rate, int) else parse_rate(a.rate)
+    return min(bits, 5_500_000 if width == 640 else 16_000_000)
+
+
+def video_options(a, size, letterbox):
+    """Return (use D3D11 surfaces, filter chain, encoder arguments) for a BGRA capture."""
+    picture = getattr(a, "picture", "balanced")
+    w, h = size
+    ch = h * 3 // 4 if letterbox else h
+    qsv = getattr(a, "encoder", "mpeg2video") == "mpeg2_qsv"
+    # The IPU reads progressive I/P 4:2:0 with the default matrices. Both GS paths in nav.c
+    # expand limited-range BT.709, including 480i and 576i. psvpack carries no colour tags.
+    bits = video_rate(a, w)
+    # A target below maxrate selects QSV VBR. CBR stuffed the test clip with padding
+    # that psvpack discards while leaving less detail in the coded macroblocks.
+    target = bits * 9 // 10 if qsv and picture != "classic" else bits
+    enc = ["-c:v", "mpeg2_qsv" if qsv else "mpeg2video", "-bf", "0", "-g", str(a.fps * 10),
+           "-b:v", str(target), "-maxrate", str(bits), "-bufsize", str(bits // 5),
+           "-colorspace", "bt709", "-color_range", "tv"]
+    if qsv:
+        enc += ["-async_depth", "1"]
+    else:
+        enc += ["-dc", "10", "-flags", "+low_delay"]
+        if picture == "detail":
+            # mkpsv's more expensive rate-distortion decisions and SATD motion search.
+            enc += ["-mbd", "rd", "-trellis", "2", "-cmp", "satd", "-subcmp", "satd"]
+
+    # On the HD 520 the VPP downscale to SD lost fine grid lines even in HQ mode.
+    # Keep the zero-copy path for HD, and for smooth / classic on CPU-bound PCs.
+    use_vpp = picture in ("smooth", "classic") or (picture == "balanced" and w == 1280)
+    if qsv and getattr(a, "grab", "gdigrab") == "ddagrab" and not letterbox and use_vpp:
+        # No readback. Without explicit RGB input, HD 520 VPP produced 601 even with out_color_matrix;
+        # forcing PC range here also compressed the levels twice (black 29, white 218).
+        mode = {"balanced": "hq", "smooth": "low_power", "classic": "auto"}[picture]
+        vf = ("hwmap=derive_device=qsv,setparams=colorspace=gbr:range=unspecified,"
+              f"vpp_qsv=w={w}:h={h}:format=nv12:out_color_matrix=bt709:out_range=tv:"
+              f"scale_mode={mode}:async_depth=1")
+        return True, vf, enc
+
+    # D3D11 VPP can silently skip detail enhancement. For detail and letterbox, filter on
+    # the CPU even with Quick Sync, then pass NV12 to the hardware encoder.
+    kernel, amount = {"balanced": ("bicubic", 0.12), "detail": ("lanczos", 0.18),
+                      "smooth": ("bicubic", -0.20), "classic": ("bilinear", 0)}[picture]
+    flags = kernel if picture == "classic" else kernel + "+accurate_rnd+full_chroma_inp"
+    vf = (f"scale={w}:{ch}:flags={flags}:in_range=pc:out_color_matrix=bt709:out_range=tv,"
+          "format=yuv420p")
+    if amount:
+        # Luma only, before adding black bars. Keep edge overshoot within video levels.
+        vf += f",unsharp=3:3:{amount}:3:3:0,limiter=16:235:1"
+    if letterbox:
+        vf += f",pad={w}:{h}:0:{h // 8}:black"
+    if qsv:
+        vf += ",format=nv12"
+    return False, vf, enc
+
+
 class Live:
     """ffmpeg -> psvpack -> whole pictures (and MP2 frames), handed to fastsrv as they come.
-    a: fps, rate ("12M"), title, grab ("gdigrab" / "ddagrab"), encoder ("mpeg2video" / "mpeg2_qsv"), region
-    ("X,Y,WxH"), audio (bool), audio_rate ("192k")."""
+    a: fps, rate (bits/s or "12M"), picture (default "balanced"), title, grab ("gdigrab" / "ddagrab"),
+    encoder ("mpeg2video" / "mpeg2_qsv"), region ("X,Y,WxH"), audio (bool), audio_rate ("192k")."""
 
     def __init__(self, a):
         self.a, self.audio = a, getattr(a, "audio", False)
@@ -69,6 +145,8 @@ class Live:
         sz = getattr(a, "size", None) or (1280, 720)
         self.size = (int(sz[0]), int(sz[1]))
         self.letterbox = bool(getattr(a, "letterbox", False)) and self.size[0] < 1280
+        print(f"live: {getattr(a, 'picture', 'balanced')}, {a.fps} fps, "
+              f"video budget {video_rate(a, self.size[0]) / 1e6:g} Mbit/s", flush=True)
         if HIGH:
             import ctypes
             ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), HIGH)  # -1: this process
@@ -101,42 +179,21 @@ class Live:
             threading.Thread(target=audio_feed, args=(self,), daemon=True).start()
 
     def spawn(self):
-        a, pre = self.a, ""
-        if getattr(a, "grab", "gdigrab") == "ddagrab":  # Desktop Duplication: the frames come from the GPU
-            grab, pre = ["-f", "lavfi", "-i", f"ddagrab=framerate={a.fps}:draw_mouse=1"], "hwdownload,format=bgra,"
-        else:
-            grab = ["-f", "gdigrab", "-framerate", str(a.fps), "-draw_mouse", "1"]
-            if getattr(a, "region", None):  # one monitor, or a game's window beside something else
-                x, y, size = a.region.split(",")
-                grab += ["-offset_x", x, "-offset_y", y, "-video_size", size]
-            grab += ["-i", f"title={a.title}"] if getattr(a, "title", None) else ["-i", "desktop"]
-        # no B pictures (nothing to reorder), each picture written out as it is coded. A whole picture only every ten
-        # seconds: it is ~100 KB, 40 ms and more on the PS2's network, and nothing is lost on the way that it would
-        # have to repair (cuts get their own). The rate control's buffer is small: no picture much over its share
-        bits = int(float(a.rate.rstrip("M")) * 1e6)
-        rate = ["-b:v", str(bits), "-maxrate", str(bits), "-bufsize", str(bits // 4)]
-        if getattr(a, "encoder", "mpeg2video") == "mpeg2_qsv":
-            # Intel's hardware encoder: the CPU is the game's. async_depth 1: it hands a picture back before it takes
-            # the next (4, its default, are 100 ms more)
-            fmt, enc = "nv12", ["-c:v", "mpeg2_qsv", "-async_depth", "1", "-bf", "0", "-g", str(a.fps * 10), *rate]
-        else:
-            fmt = "yuv420p"
-            enc = ["-c:v", "mpeg2video", "-bf", "0", "-g", str(a.fps * 10), "-dc", "10", *rate, "-flags", "+low_delay"]
-        sw, sh = self.size
-        if self.letterbox:
-            # 16:9 inside a 4:3 TV frame: 3/4 of the frame height, black bars above and below
-            ch, cy = sh * 3 // 4, sh // 8
-            scale = (f"scale={sw}:{ch}:flags=bilinear:out_color_matrix=bt709:out_range=tv,"
-                     f"pad={sw}:{sh}:0:{cy}:black")
-        else:
-            scale = f"scale={sw}:{sh}:flags=bilinear:out_color_matrix=bt709:out_range=tv"
-        src = [*grab, "-map", "0:v", "-vf", pre + scale + f",format={fmt}"]
-        if fmt == "nv12" and pre and not self.letterbox:
-            # ddagrab + Quick Sync: captured, scaled and coded on the GPU, the picture never comes down to memory
-            # (hwdownload and swscale on a whole desktop were the CPU's, and the CPU is the game's)
+        a = self.a
+        gpu, vf, enc = video_options(a, self.size, self.letterbox)
+        if gpu:
             src = ["-init_hw_device", "d3d11va=dx", "-init_hw_device", "qsv=qs@dx", "-filter_hw_device", "dx",
-                   "-filter_complex", f"ddagrab=framerate={a.fps}:draw_mouse=1,hwmap=derive_device=qsv,"
-                   f"vpp_qsv=w={sw}:h={sh}:format=nv12:out_color_matrix=bt709:out_range=tv"]
+                   "-filter_complex", f"ddagrab=framerate={a.fps}:draw_mouse=1,{vf}"]
+        elif getattr(a, "grab", "gdigrab") == "ddagrab":
+            src = ["-f", "lavfi", "-i", f"ddagrab=framerate={a.fps}:draw_mouse=1",
+                   "-map", "0:v", "-vf", "hwdownload,format=bgra," + vf]
+        else:
+            src = ["-f", "gdigrab", "-framerate", str(a.fps), "-draw_mouse", "1"]
+            if getattr(a, "region", None):
+                x, y, size = a.region.split(",")
+                src += ["-offset_x", x, "-offset_y", y, "-video_size", size]
+            src += ["-i", f"title={a.title}" if getattr(a, "title", None) else "desktop",
+                    "-map", "0:v", "-vf", vf]
         self.ffmpeg = subprocess.Popen(
             ["ffmpeg", "-loglevel", "error", "-fflags", "nobuffer", *src,
              *enc, "-flush_packets", "1", "-f", "mpeg2video", "-"],
@@ -263,8 +320,11 @@ class Live:
 
 
 def add_args(ap):
-    ap.add_argument("--rate", default="12M", help="video bit rate (default 12M; the PS2's network takes ~20M)")
-    ap.add_argument("--fps", type=int, default=30)
+    ap.add_argument("--picture", choices=PICTURES, default="balanced",
+                    help="balanced, detail (more CPU), smooth (softer edges), classic (legacy scaler)")
+    ap.add_argument("--rate", type=parse_rate, default="12M",
+                    help="video budget (default 12M; capped at 5.5M SD / 16M HD)")
+    ap.add_argument("--fps", type=int, default=30, choices=(24, 25, 30))
     ap.add_argument("--title", help="one window instead of the desktop")
     ap.add_argument("--region", help="X,Y,WxH of the desktop (physical pixels) instead of all of it")
     ap.add_argument("--grab", default="gdigrab", choices=["gdigrab", "ddagrab"], help="how the screen is captured")

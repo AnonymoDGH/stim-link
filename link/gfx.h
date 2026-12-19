@@ -1,5 +1,5 @@
 #pragma once
-// Render engine: 1280x720 CT16 double buffer, PATH3, one GIF packet per frame. Colours are 0xRRGGBB everywhere
+// Render engine: 1280x720 CT16 or SD CT32 double buffer, PATH3, one GIF packet per frame. Colours are 0xRRGGBB everywhere
 // (textured draws modulate a white texel by that colour). Alpha: 0..0x80, set by gfx_alpha (0x80 = opaque).
 #define GFX_W 1280
 #define GFX_H 720
@@ -9,7 +9,7 @@
 typedef struct { unsigned long long tex0; } gfx_tex;
 typedef struct { unsigned short u, v; unsigned char w, h; signed char xo, yo; unsigned char adv; } gfx_glyph;
 typedef struct { const gfx_glyph *g; int line_h, asc; } gfx_font;
-// Archivo 700 at 125 % 38 px, Archivo 500 17 px, IBM Plex Mono 14 px, Michroma 60 px ("NULD" only) — font_data.c
+// Archivo 770 at 48 px, Archivo 630 at 30 px, IBM Plex Mono Medium at 22 px, Michroma at 30 px.
 extern const gfx_font gfx_font_title, gfx_font_ui, gfx_font_mono, gfx_font_logo;
 
 int gfx_init(void); // video mode, black screen, atlases, vsync semaphore; returns 0 if VRAM could not hold them
@@ -33,7 +33,6 @@ void gfx_vmesh(const short *v, int nv, const unsigned short *tri, int ntri, cons
 // UI atlas entry (ui_data.h UI_*) at native size, or stretched to w x h with a vertical gradient (glows, sparkles)
 void gfx_icon(int id, int x, int y, unsigned rgb);
 void gfx_icon_scaled(int id, int x, int y, int w, int h, unsigned top, unsigned bottom);
-void gfx_orb(int x, int y, int size); // chrome orb, size px wide (pixel-exact at 56 and 110)
 void gfx_glow(int x, int y, int w, int h, unsigned top, unsigned bottom); // soft radial glow, 256 alpha levels
 void gfx_dither(int on); // GS dither for what follows: soft gradients and glows on, text / covers / orb off
 void gfx_sprite(const gfx_tex *t, int x, int y, int w, int h, int u, int v, int uw, int vh, unsigned rgb);

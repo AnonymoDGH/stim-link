@@ -21,11 +21,13 @@ void video_detect(const char *forced_mode, const char *forced_aspect)
 	memset(&cp, 0, sizeof cp);
 	GetOsdConfigParam(&cp);
 	int region_pal = graph_get_region() == GRAPH_MODE_PAL;
-	int ws = cp.screenType == TV_SCREEN_169;
+	// OSD "Full" is the setting for a 16:9 TV that stretches 4:3 content to fill the screen; both 16:9 and Full
+	// mean a widescreen display. Only 4:3 means a classic 4:3 TV.
+	int ws = cp.screenType == TV_SCREEN_169 || cp.screenType == TV_SCREEN_FULL;
 	// The PS2 does not know the TV's real maximum. Be conservative: 720p only with the component output setting
-	// and a 16:9 screen; everything else gets the interlaced standard of the console's region.
+	// and a widescreen screen; everything else gets the interlaced standard of the console's region.
 	int hd = cp.videoOutput == VIDEO_OUTPUT_COMPONENT && ws;
-	const char *reason = hd ? "auto: componente + 16:9" : !ws ? "auto: television 4:3/full" : "auto: salida RGB/AV";
+	const char *reason = hd ? "auto: componente + pantalla 16:9" : !ws ? "auto: television 4:3" : "auto: salida RGB/AV";
 
 	if (!is_auto(forced_mode)) {
 		if (!strcasecmp(forced_mode, "720p") || !strcasecmp(forced_mode, "hd"))

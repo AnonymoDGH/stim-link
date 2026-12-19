@@ -1,0 +1,22 @@
+#pragma once
+// Shared screens, in a 1280x720 canvas. The renderer maps this to the TV's active area.
+#define STIM_MAX 24
+#define COVER_W 256
+#define COVER_H 368
+typedef struct {
+	char name[96], source[8];
+	unsigned short *cover;
+} stim_entry;
+
+typedef struct {
+	stim_entry item[STIM_MAX + 1]; // 0 = desktop
+	int count, selected, picture;
+	const char *host, *mode, *notice;
+} stim_library;
+
+enum { HOME, PICTURE, CALIBRATE };
+void ui_loading(float seconds, const char *message);
+void ui_menu(const stim_library *lib, int page, float focus, float seconds);
+const char *ui_profile(int i);
+// Returns the new selection; one press moves by one row, L1/R1 by a page.
+int ui_move(int index, int delta, int count);

@@ -5,3 +5,5 @@ enum { NET_ERR_MODULES = -1, NET_ERR_LINK = -2, NET_ERR_DHCP = -3, NET_ERR_CONNE
 int net_up(const char *ip, const char *mask, const char *gw);
 unsigned net_aton(const char *s); // "a.b.c.d" -> network order; 0 if it is not one
 int http_parse(const char *buf, int n, int *status, int *body, int *clen); // 1 if a full header was found
+
+int net_mbps(void); // negotiated speed, or 0 if NetMan cannot report it

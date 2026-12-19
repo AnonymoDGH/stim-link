@@ -4,8 +4,9 @@
 // The PS2 has no EDID/DDC: it cannot ask the TV which modes it accepts. What it does have is its own OSD
 // configuration (screen aspect: 4:3, full or 16:9; multi-out signalling: RGB/SCART or component YPbPr) and the
 // region stored in the ROM (NTSC or PAL). Automatic mode uses 720p only when the console is configured for
-// component output and a 16:9 screen; anything else (RGB/SCART, composite AV, or a 4:3/full screen setting) uses
-// SD interlaced: 480i on NTSC consoles, 576i on PAL ones. [video] in config.ini can override the decision.
+// component output and a widescreen screen (16:9 or Full, which on the PS2 is the 16:9-TV stretch mode); anything
+// else (RGB/SCART, composite AV, or a 4:3 screen setting) uses SD interlaced: 480i on NTSC consoles, 576i on PAL
+// ones. [video] in config.ini can override the decision.
 typedef struct {
 	int hd;           // 1 = 720p, 0 = SD interlaced
 	int pal;          // SD only: 1 = 576i, 0 = 480i

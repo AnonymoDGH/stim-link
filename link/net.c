@@ -38,7 +38,8 @@ IRX(ps2dev9); IRX(netman); IRX(smap); IRX(ps2ip_nm); IRX(ps2ips); IRX(netring);
 unsigned net_aton(const char *s) // "a.b.c.d" -> network order, as lwIP keeps it; 0 if it is not one
 {
 	unsigned a = 0, b = 0, c = 0, d = 0;
-	if (sscanf(s, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return 0;
+	char tail;
+	if (sscanf(s, "%3u.%3u.%3u.%3u%c", &a, &b, &c, &d, &tail) != 4 || (a | b | c | d) > 255) return 0;
 	return a | b << 8 | c << 16 | d << 24;
 }
 
@@ -51,6 +52,18 @@ static int wait_for(int (*ok)(void)) // 10 s, as the ps2sdk sample
 	return ok();
 }
 static int link_up(void) { return NetManIoctl(NETMAN_NETIF_IOCTL_GET_LINK_STATUS, NULL, 0, NULL, 0) == NETMAN_NETIF_ETH_LINK_STATE_UP; }
+int net_mbps(void)
+{
+	int mode=NetManIoctl(NETMAN_NETIF_IOCTL_ETH_GET_LINK_MODE,NULL,0,NULL,0);
+	if (mode<0) return 0;
+	switch (mode & ~NETMAN_NETIF_ETH_LINK_DISABLE_PAUSE) {
+		case NETMAN_NETIF_ETH_LINK_MODE_10M_HDX:
+		case NETMAN_NETIF_ETH_LINK_MODE_10M_FDX: return 10;
+		case NETMAN_NETIF_ETH_LINK_MODE_100M_HDX:
+		case NETMAN_NETIF_ETH_LINK_MODE_100M_FDX: return 100;
+		default: return 0;
+	}
+}
 static int dhcp_bound(void)
 {
 	t_ip_info ip;

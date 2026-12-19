@@ -35,7 +35,9 @@
 #include <fcntl.h>
 #include <io.h>
 #define read _read
+#ifndef __MINGW32__
 typedef int ssize_t;
+#endif
 #else
 #include <unistd.h>
 #endif

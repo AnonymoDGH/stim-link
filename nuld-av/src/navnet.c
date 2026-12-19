@@ -73,6 +73,11 @@ static int start(unsigned int ip, int port, const char *req, const char *or_req,
 
 int nav_net_open_size(unsigned int ip, int port, int kbs, int w, int h, int letterbox, nav_source *src)
 {
+	return nav_net_open_profile(ip, port, kbs, w, h, letterbox, 0, src);
+}
+
+int nav_net_open_profile(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, nav_source *src)
+{
 	// the fast path; plain TCP if the module can't hook the Ethernet driver (smap.irx instead of the modular one).
 	// The number after play tells this request from the last one's repeats: the IOP says it again until the stream
 	// starts, and the server must not take those for a new stream. The tokens after it ask livesrv.py/link.py for
@@ -81,7 +86,13 @@ int nav_net_open_size(unsigned int ip, int port, int kbs, int w, int h, int lett
 	u32 once;
 	__asm__ volatile("mfc0 %0, $9" : "=r"(once));
 	if (w <= 0 || h <= 0) w = 1280, h = 720;
-	if (snprintf(req, sizeof req, "fast %d play %u %dx%d%s\n", kbs, once, w, h, letterbox ? " l" : "") >= (int)sizeof req)
+	static const char *const opts[] = {"", " q1", " q2", " q3", " q4"};
+	if ((unsigned)preset >= sizeof(opts) / sizeof(opts[0])) return -2;
+	// k10 = 1000 KiB/s, rounded down. Keep the whole RPC text within 43 bytes.
+	char cap[6] = "";
+	if (kbs >= 500 && kbs < 2600) snprintf(cap, sizeof cap, " k%d", kbs / 100);
+	if (snprintf(req, sizeof req, "fast %d play %u %dx%d%s%s%s\n", kbs, once, w, h,
+	             letterbox ? " l" : "", opts[preset], cap) >= (int)sizeof req)
 		return -2;
 	return start(ip, port, req, "play\n", src);
 }

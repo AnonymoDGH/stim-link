@@ -1,44 +1,92 @@
 #!/usr/bin/env python3
-"""Checks the PC side the way the PS2 uses it, without a PS2: `python server/link.py` in one terminal, this in another.
-
-Connects to the video port with the request link.c sends, expects 200 (a body to EOF, or chunked), reads 2 s of it
-and checks it is an MPEG program stream (a pack header, 00 00 01 BA, first); then sends 60 pad packets (✕ held, left
-stick up) to the pad port: link.py's console must report 12 packets/s over its 5 s window with 0 lost. Exit code 0 =
-all fine.
-"""
+"""Stim Link protocol test. Use a dedicated test server: starting a video session replaces the previous stream."""
+import argparse
+import http.client
 import socket
 import struct
-import sys
 import time
 
-host = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"
-PAD, CROSS = struct.Struct("<4sIHBBBBxx"), 1 << 14
 
-s = socket.create_connection((host, 8099), timeout=5)
-s.sendall(f"GET / HTTP/1.1\r\nHost: {host}:8099\r\nConnection: close\r\n\r\n".encode())
-head = b""
-while b"\r\n\r\n" not in head:
-    head += s.recv(4096)
-status, _, body = head.partition(b"\r\n\r\n")
-lines = status.decode(errors="replace").split("\r\n")
-ok = lines[0].startswith("HTTP/1.") and " 200" in lines[0]
-chunked = any(l.lower().startswith("transfer-encoding:") and "chunked" in l.lower() for l in lines)
-while len(body) < 64:
-    body += s.recv(4096)
-first = body[body.find(b"\r\n") + 2:] if chunked else body # the first chunk's payload
-ps = first[:4] == b"\x00\x00\x01\xba"
-t0, n = time.time(), len(body)
-while time.time() - t0 < 2:
-    d = s.recv(65536)
-    if not d:
-        break
-    n += len(d)
-s.close()
-print(f"{lines[0]} | {'chunked' if chunked else 'body to EOF'} | {'MPEG program stream' if ps else 'NOT a program stream: ' + first[:4].hex()} | {n / 2 / 1024:.0f} KB/s")
+def catalogue(host, port):
+    conn = http.client.HTTPConnection(host, port, timeout=12)
+    try:
+        conn.request("GET", "/catalog")
+        r = conn.getresponse()
+        if r.status != 200:
+            raise RuntimeError(f"/catalog: HTTP {r.status}")
+        rows = r.read().decode("utf-8").splitlines()
+        if not all("\t" in row for row in rows):
+            raise ValueError("incomplete catalogue")
+        print(f"{len(rows)} juegos; Roblox: {any(row.startswith('roblox'+chr(9)) for row in rows)}")
+    finally:
+        conn.close()
 
-u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-for seq in range(60):
-    u.sendto(PAD.pack(b"OLK1", seq, CROSS, 128, 0, 128, 128), (host, 8098))
-    time.sleep(1 / 60)
-print("pad: 60 packets sent (cross held, left stick up); link.py must report 12 packets/s, 0 lost")
-sys.exit(0 if ok and ps else 1)
+
+def stream(host, port, size, profile, letterbox=False, frames=30):
+    request = (f"fast 1000 play {time.monotonic_ns() & 0xffffffff} {size}"
+               f"{' l' if letterbox else ''} q{profile} k10\n").encode()
+    if len(request) >= 44:
+        raise ValueError("request longer than netring RPC field")
+    expect = count = total = audio = 0
+    buf = bytearray()
+    header = None
+    start = time.monotonic()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.connect((host,port))
+        udp.settimeout(0.15)
+        udp.send(request)
+        try:
+            while count < frames:
+                if time.monotonic() - start > 10 + frames/20:
+                    raise TimeoutError(f"{size} q{profile}: {count} frames")
+                try:
+                    packet = udp.recv(2048)
+                except socket.timeout:
+                    udp.send(request if not expect else b"F"+struct.pack("<IHxxI",expect,128,0))
+                    continue
+                if not packet.startswith(b"PS"):
+                    raise ValueError(f"unexpected packet {packet[:6]}")
+                seq, = struct.unpack_from("<I",packet,2)
+                if seq==expect:
+                    buf.extend(packet[6:])
+                    total += len(packet)-6
+                    expect += 1
+                udp.send(b"F"+struct.pack("<IHxxI",expect,128,int(seq>expect)))
+                if header is None:
+                    if len(buf)<64:
+                        continue
+                    header = buf[:64].split(b"\n",1)[0].decode().split()
+                    del buf[:64]
+                    if header[0]!="psv" or "x".join(header[4:6])!=size:
+                        raise ValueError(f"wrong video format: {header}")
+                while len(buf)>=8:
+                    tag, length = struct.unpack_from("<cxxxI",buf)
+                    if tag not in (b"A",b"V",b"P") or length>4_194_304:
+                        raise ValueError(f"bad PS2V chunk: {tag!r}/{length}")
+                    if len(buf)<length+8:
+                        break
+                    if tag==b"V":
+                        ipu, side = struct.unpack_from("<II",buf,8)
+                        if length != 16 + ipu + side or (ipu|side)&15:
+                            raise ValueError("invalid picture size")
+                        count += 1
+                    elif tag==b"A":
+                        audio += 1
+                    del buf[:length+8]
+        finally:
+            udp.send(b"X")
+    print(f"{size} q{profile} bars={letterbox}: {count} V, {audio} A, {total} bytes, {header[2]}/{header[3]} fps")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--host",default="127.0.0.1")
+    ap.add_argument("--port",type=int,default=8099)
+    ap.add_argument("--video",action="store_true",help="request an exclusive stream for each output and profile")
+    opts = ap.parse_args()
+    catalogue(opts.host,opts.port)
+    if opts.video:
+        for i in range(1,5):
+            stream(opts.host,opts.port,"640x448",i)
+        stream(opts.host,opts.port,"640x512",2,True)
+        stream(opts.host,opts.port,"1280x720",1)

@@ -8,7 +8,9 @@ static SifRpcDataQueue_t queue;
 static SifRpcServerData_t server;
 static u32 rpcbuf[32] __attribute__((aligned(64))); // NR_START's 64 bytes in, the result word out
 
-static u8 stage[2][NETRING_CHUNK] __attribute__((aligned(64))); // received into one while the other is DMAed
+// TCP and fast UDP are mutually exclusive. Both receive into one stage while the other is
+// DMAed; the SMAP hook needs headroom for headers and tailroom for a whole Ethernet frame.
+static u8 stage[2][64 + NETRING_CHUNK + 1600] __attribute__((aligned(64)));
 static nr_status_t st[2] __attribute__((aligned(16)));          // the status DMAed after each chunk, per stage
 static u32 ee_ring, ee_size, ee_status;
 static volatile u32 acked;          // what the EE has consumed (NR_ACK)
@@ -86,7 +88,6 @@ static void rx(void *arg)
 #define FAST_PORT 8092
 #define FAST_PAY 1408
 #define FAST_HDR 48
-static u8 fstage[2][64 + NETRING_CHUNK + 1600] __attribute__((aligned(64))); // the data from +64
 static u8 ftmp[64 + 1600] __attribute__((aligned(64)));                      // frames taken while both stages are full
 static u8 fsaved[FAST_HDR], *frx;
 static const SmapModularExportTable_t *smap;
@@ -98,12 +99,12 @@ static int f_cur;
 
 static void *fast_alloc(u16 len, void **payload)
 {
-	if (!f_on || len > 1536) return NULL;
+	if (!f_on || len < FAST_HDR || len > 1536) return NULL;
 	if (f_stalled && !f_ready[f_cur ^ 1]) f_cur ^= 1, f_stalled = 0;
 	f_len = len;
 	if (f_stalled) frx = ftmp + 64 - FAST_HDR;
 	else {
-		frx = fstage[f_cur] + 64 + f_n - FAST_HDR;
+		frx = stage[f_cur] + 64 + f_n - FAST_HDR;
 		memcpy(fsaved, frx, FAST_HDR);
 	}
 	*payload = frx;
@@ -116,7 +117,7 @@ static int fast_enq(void *pbuf)
 	if (pbuf != frx || !frx) return 0; // one netman allocated (fast_alloc declined)
 	frx = NULL;
 	int ours = f[12] == 8 && f[13] == 0 && f[14] == 0x45 && f[23] == 17 && f[36] == (FAST_PORT >> 8) &&
-	           f[37] == (FAST_PORT & 255) && f[42] == 'P';
+	           f[37] == (FAST_PORT & 255) && f[42] == 'P' && (f[43] == 'S' || f[43] == 'E');
 	if (!ours) { // to the stack, as the driver would have given it
 		void *pl, *pk = NetManNetProtStackAllocRxPacket(f_len, &pl);
 		if (pk) memcpy(pl, f, f_len), NetManNetProtStackEnQRxPacket(pk);
@@ -126,7 +127,7 @@ static int fast_enq(void *pbuf)
 	u32 seq = f[44] | f[45] << 8 | f[46] << 16 | (u32)f[47] << 24;
 	int len = (f[38] << 8 | f[39]) - 8 - 6, end = f[43] == 'E';
 	if (!f_stalled) memcpy(f, fsaved, FAST_HDR);
-	if (f_stalled || seq != f_expect || len < 0 || len > FAST_PAY || f_end) {
+	if (f_stalled || seq != f_expect || len < 0 || len > FAST_PAY || FAST_HDR + len > (int)f_len || f_end) {
 		if (seq > f_expect && !f_gap) f_gap = 1, f_gaps++;
 		return 1;
 	}
@@ -174,8 +175,8 @@ static void rx_fast(void *arg)
 			SifDmaTransfer_t t[3];
 			int k = 0, intr;
 			st[d].write = w + n, st[d].done = 0, st[d].err = f_gaps;
-			t[k].src = fstage[d] + 64, t[k].dest = (void *)(ee_ring + off), t[k].size = (first + 15) & ~15, t[k].attr = 0, k++;
-			if (first < n) t[k].src = fstage[d] + 64 + first, t[k].dest = (void *)ee_ring, t[k].size = (n - first + 15) & ~15, t[k].attr = 0, k++;
+			t[k].src = stage[d] + 64, t[k].dest = (void *)(ee_ring + off), t[k].size = (first + 15) & ~15, t[k].attr = 0, k++;
+			if (first < n) t[k].src = stage[d] + 64 + first, t[k].dest = (void *)ee_ring, t[k].size = (n - first + 15) & ~15, t[k].attr = 0, k++;
 			t[k].src = &st[d], t[k].dest = (void *)ee_status, t[k].size = sizeof st[d], t[k].attr = 0, k++;
 			CpuSuspendIntr(&intr);
 			dma_id = sceSifSetDma(t, k);

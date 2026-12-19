@@ -9,6 +9,7 @@
 #include <dma.h>
 #include <dma_tags.h>
 #include <draw.h>
+#include <ee_regs.h>
 #include <gif_tags.h>
 #include <graph.h>
 #include <graph_vram.h>
@@ -260,7 +261,11 @@ static int fb_addr, first_line; // the frame; the first shown line's raster line
 static int pw, ph;
 // SD path (640x448 NTSC 480i / 640x512 PAL 576i): two 32-bit framebuffers fit in VRAM, so it draws the whole
 // picture into the back buffer and flips at the next vertical blank instead of chasing the beam band by band.
-static int sd_mode, gs_w = 1280, gs_h = 720, sd_fb[2], sd_back = 1, sd_pending;
+static int sd_mode, gs_w = 1280, gs_h = 720, sd_fb[2], sd_back = 1;
+static volatile int sd_pending, sd_failed;
+static qword_t *sd_target; // FRAME register in the one SD chain
+// PSMT8 pages are 128x64. TBW and DBW count 64-pixel units, including padding.
+static int chroma_width(void) { return (pw / 2 + 127) & ~127; }
 
 static int clamp255(double v) { return v < 0 ? 0 : v > 255 ? 255 : (int)(v + 0.5); }
 static int log2up(int v) { int l = 0; while ((1 << l) < v) l++; return l; }
@@ -268,13 +273,14 @@ static u32 rgb(double r, double g, double b) { return (u32)clamp255(r) | (u32)cl
 
 static void chain_build(int ytbp, int cbtbp, int crtbp, const u32 *clutp)
 {
-	int mbw = pw / 16, mbh = ph / 16, nb = (mbh + MBROWS - 1) / MBROWS;
-	int ytbw = 10, ctbw = (pw / 2 + 63) / 64; // the Y band texture is 640 wide: two halves, the right under the left
+	int mbw = pw / 16, mbh = ph / 16;
+	int rows = sd_mode ? mbh : MBROWS, nb = (mbh + rows - 1) / rows;
+	int ytbw = 10, ctbw = chroma_width() / 64; // the Y band texture is 640 wide: two halves, the right under the left
 	refs = bands = 0;
 	qword_t *q = chain;
 	for (int b = 0; b < nb; b++) {
 		band_at[bands++] = q - chain;
-		int r0 = b * MBROWS, r1 = r0 + MBROWS < mbh ? r0 + MBROWS : mbh, lines = (r1 - r0) * 16, y0 = r0 * 16;
+		int r0 = b * rows, r1 = r0 + rows < mbh ? r0 + rows : mbh, lines = (r1 - r0) * 16, y0 = r0 * 16;
 		for (int plane = 0; plane < 3; plane++) {
 			int sz = plane ? 8 : 16, tbp = plane == 0 ? ytbp : plane == 1 ? cbtbp : crtbp, off = plane ? 192 + plane * 64 : 0;
 			DMATAG_CNT(q, 3, 0, 0, 0); q++;
@@ -294,6 +300,10 @@ static void chain_build(int ytbp, int cbtbp, int crtbp, const u32 *clutp)
 				}
 		}
 		qword_t *cnt = q++, *tag = q++;
+		if (sd_mode) {
+			sd_target = q;
+			PACK_GIFTAG(q, 0, GS_REG_FRAME); q++;
+		}
 		PACK_GIFTAG(q, 0, GS_REG_TEXFLUSH); q++;
 		// Y, then what Cr and Cb add, then what they take away. Adding first: green takes from both, and taking
 		// first cut it at zero in dark warm colours before the other's share was added (a green cast in the shadows)
@@ -301,24 +311,28 @@ static void chain_build(int ytbp, int cbtbp, int crtbp, const u32 *clutp)
 		for (int h = 0; h < (pw > 640 ? 2 : 1); h++) // strips: no GS texture is wider than 1024 texels, and U must stay under 1024 (SD has one 640-px strip)
 			for (int p = 0; p < 5; p++) {
 				int pl = tex[p], tbp = pl == 0 ? ytbp : pl == 1 ? cbtbp : crtbp;
-				for (int st = 0; st < (pl ? 1 : 2); st++) {
-					// Y: texels 0-511 and 512-639 of half h's own rows. Cb / Cr: texels h * 320 .. + 320 of the one 640
-					// row, from the page holding the first (uo: where in it), stretched x2 by the bilinear filter
-					int u0 = pl ? h * 320 : st * 512, sw = pl ? 320 : st ? 128 : 512, x0 = h * 640 + (pl ? 0 : u0);
+				for (int st = 0; st < (pl || sd_mode ? 1 : 2); st++) {
+					// Y: 0-639 for SD, or 0-511 and 512-639 in each HD half. Cb/Cr: 320 texels from the same
+					// strip, stretched x2 by the bilinear filter (uo: offset in the first page)
+					int u0 = pl ? h * 320 : st * 512, sw = pl ? 320 : sd_mode ? 640 : st ? 128 : 512;
+					int x0 = h * 640 + (pl ? 0 : u0);
 					int base = pl ? tbp + u0 / 128 * 32 : tbp + h * 160 + u0 / 128 * 32, uo = pl ? u0 % 128 : 0;
 					int th = pl ? lines / 2 : lines, xs = pl ? 640 : sw;
+					// SD: point sample Y at texel centres; MPEG-2 4:2:0 chroma is co-sited with the
+					// left Y sample, halfway between rows. GS bilinear subtracts 1/2 texel.
+					int linear = !sd_mode || pl != 0, du = sd_mode ? 8 : 0, dv = sd_mode ? (pl ? 4 : 8) : 0;
 					PACK_GIFTAG(q, GS_SET_TEX0(base, pl ? ctbw : ytbw, GS_PSM_8, log2up(uo + sw),
-					                           log2up(pl ? MBROWS * 8 : MBROWS * 16), 0, 1, clutp[p] >> 6, GS_PSM_32, 0, 0, 1),
+					                           log2up(pl ? rows * 8 : rows * 16), 0, 1, clutp[p] >> 6, GS_PSM_32, 0, 0, 1),
 					            GS_REG_TEX0); q++;
-					PACK_GIFTAG(q, GS_SET_TEX1(0, 0, 1, 1, 0, 0, 0), GS_REG_TEX1); q++;
+					PACK_GIFTAG(q, GS_SET_TEX1(0, 0, linear, linear, 0, 0, 0), GS_REG_TEX1); q++;
 					// the bilinear filter kept inside this band's texels: it read a row past the band's last, stale
 					// from another band (wrong colours along the bottom line of each band)
 					PACK_GIFTAG(q, GS_SET_CLAMP(2, 2, uo, uo + sw - 1, 0, th - 1), GS_REG_CLAMP); q++;
 					PACK_GIFTAG(q, p >= 3 ? GS_SET_ALPHA(1, 0, 2, 2, 0x80) : GS_SET_ALPHA(0, 2, 2, 1, 0x80), GS_REG_ALPHA); q++;
 					PACK_GIFTAG(q, GS_SET_PRIM(GS_PRIM_SPRITE, 0, 1, 0, p > 0, 0, 1, 0, 0), GS_REG_PRIM); q++;
-					PACK_GIFTAG(q, GS_SET_UV(uo << 4, 0), GS_REG_UV); q++;
+					PACK_GIFTAG(q, GS_SET_UV((uo << 4) + du, dv), GS_REG_UV); q++;
 					PACK_GIFTAG(q, GS_SET_XYZ(x0 << 4, y0 << 4, 0), GS_REG_XYZ2); q++;
-					PACK_GIFTAG(q, GS_SET_UV((uo + sw) << 4, th << 4), GS_REG_UV); q++;
+					PACK_GIFTAG(q, GS_SET_UV(((uo + sw) << 4) + du, (th << 4) + dv), GS_REG_UV); q++;
 					PACK_GIFTAG(q, GS_SET_XYZ((x0 + xs) << 4, (y0 + lines) << 4, 0), GS_REG_XYZ2); q++;
 				}
 			}
@@ -330,7 +344,47 @@ static void chain_build(int ytbp, int cbtbp, int crtbp, const u32 *clutp)
 	}
 }
 
-static void upload_clut(const void *src, u32 tbp)
+// Both stream sizes arrive as limited-range BT.709, even on an SD TV.
+static u32 clut[5][256] __attribute__((aligned(64)));
+static void make_cluts(void)
+{
+	for (int i = 0; i < 256; i++) { // PSMT8 CSM1: index bits 3 and 4 swapped
+		int at = (i & 0xe7) | (i & 0x08) << 1 | (i & 0x10) >> 1;
+		double y = 1.164 * (i - 16), d = i - 128;
+		clut[0][at] = rgb(y, y, y);
+		// BT.709, HD video's matrix (tools/mkpsv.py converts to it whatever the source)
+		clut[1][at] = rgb(d > 0 ? 1.793 * d : 0, d < 0 ? -0.533 * d : 0, 0); // Cr, added
+		clut[2][at] = rgb(0, d < 0 ? -0.213 * d : 0, d > 0 ? 2.112 * d : 0); // Cb, added
+		clut[3][at] = rgb(d < 0 ? -1.793 * d : 0, d > 0 ? 0.533 * d : 0, 0); // Cr, taken away
+		clut[4][at] = rgb(0, d > 0 ? 0.213 * d : 0, d < 0 ? -2.112 * d : 0); // Cb, taken away
+	}
+}
+
+// Channel completion protects the chain and its REF sources. FINISH additionally protects
+// the back buffer. Yield while the GS works: the presenter outranks audio and decoding.
+// dma_wait_fast would depend on the caller having configured D_PCR for GIF.
+static int sd_wait(int finish)
+{
+	u32 then = cycles();
+	while ((*R_EE_D2_CHCR & 0x100) || (finish && !(*GS_REG_CSR & 2))) {
+		if (cycles() - then > HZ / 4) {
+			// Quiesce GIF before giving the chain and decoder frames back (as in ipu_reset).
+			DI();
+			u32 e = *R_EE_D_ENABLER;
+			*R_EE_D_ENABLEW = e | 0x10000;
+			__asm__ volatile("sync.l");
+			*R_EE_D2_CHCR &= ~0x100;
+			*R_EE_D2_QWC = 0;
+			*R_EE_D_ENABLEW = e;
+			EI();
+			return 0;
+		}
+		usleep(250);
+	}
+	return 1;
+}
+
+static int upload_clut(const void *src, u32 tbp)
 {
 	static qword_t pk[16] __attribute__((aligned(64)));
 	qword_t *q = pk;
@@ -345,7 +399,38 @@ static void upload_clut(const void *src, u32 tbp)
 	DMATAG_END(q, 0, 0, 0, 0);
 	FlushCache(0);
 	dma_channel_send_chain(DMA_CHANNEL_GIF, pk, 0, 0, 0);
-	dma_channel_wait(DMA_CHANNEL_GIF, 0);
+	return sd_mode ? sd_wait(0) : dma_channel_wait(DMA_CHANNEL_GIF, 0) == 0;
+}
+
+static int setup_front(int addr, const u32 *clutp)
+{
+	for (int i = 0; i < 5; i++)
+		if (!upload_clut(clut[i], clutp[i] >> 6)) return 0;
+	framebuffer_t fb = {0};
+	fb.width = gs_w, fb.height = gs_h, fb.psm = GS_PSM_32, fb.mask = 0, fb.address = addr;
+	zbuffer_t z = {0};
+	z.enable = DRAW_DISABLE, z.mask = 1, z.method = ZTEST_METHOD_ALLPASS, z.zsm = GS_ZBUF_32;
+	static qword_t pk[64] __attribute__((aligned(64)));
+	qword_t *q = draw_setup_environment(pk, 0, &fb, &z);
+	q = draw_primitive_xyoffset(q, 0, 0, 0);
+	PACK_GIFTAG(q, GIF_SET_TAG(9, 1, 0, 0, 0, 1), GIF_REG_AD); q++;
+	PACK_GIFTAG(q, GS_SET_TEST(0, 0, 0, 0, 0, 0, 1, 1), GS_REG_TEST); q++;
+	PACK_GIFTAG(q, GS_SET_COLCLAMP(1), GS_REG_COLCLAMP); q++;
+	PACK_GIFTAG(q, GS_SET_DTHE(0), GS_REG_DTHE); q++;
+	PACK_GIFTAG(q, GS_SET_SCISSOR(0, gs_w - 1, 0, gs_h - 1), GS_REG_SCISSOR); q++;
+	// Clear the visible frame before enabling scanout. The first Y pass overwrites the entire back buffer.
+	PACK_GIFTAG(q, GS_SET_RGBAQ(0, 0, 0, 0x80, 0x3F800000), GS_REG_RGBAQ); q++;
+	PACK_GIFTAG(q, GS_SET_PRIM(GS_PRIM_SPRITE, 0, 0, 0, 0, 0, 0, 0, 0), GS_REG_PRIM); q++;
+	PACK_GIFTAG(q, GS_SET_XYZ(0, 0, 0), GS_REG_XYZ2); q++;
+	PACK_GIFTAG(q, GS_SET_XYZ(gs_w << 4, gs_h << 4, 0), GS_REG_XYZ2); q++;
+	PACK_GIFTAG(q, GS_SET_RGBAQ(0x80, 0x80, 0x80, 0x80, 0x3F800000), GS_REG_RGBAQ); q++;
+	q = draw_finish(q);
+	if (sd_mode) *GS_REG_CSR = 2;
+	else FlushCache(0);
+	dma_channel_send_normal(DMA_CHANNEL_GIF, pk, q - pk, 0, 0);
+	if (sd_mode) return sd_wait(1);
+	draw_wait_finish();
+	return 1;
 }
 
 // 720p, the 32-bit frame (black), the band textures and CLUTs: 481 of the GS's 512 pages
@@ -361,17 +446,7 @@ static int gs_setup(void)
 	int crtex = graph_vram_allocate(640, 64, GS_PSM_8, GRAPH_ALIGN_PAGE);
 	for (int i = 0; i < 5; i++) clutp[i] = graph_vram_allocate(16, 16, GS_PSM_32, GRAPH_ALIGN_BLOCK);
 	if (clutp[4] == (u32)-1 || crtex < 0) return 0;
-	static u32 clut[5][256] __attribute__((aligned(64)));
-	for (int i = 0; i < 256; i++) { // PSMT8 CSM1: index bits 3 and 4 swapped
-		int at = (i & 0xe7) | (i & 0x08) << 1 | (i & 0x10) >> 1;
-		double y = 1.164 * (i - 16), d = i - 128;
-		clut[0][at] = rgb(y, y, y);
-		// BT.709, HD video's matrix (tools/mkpsv.py converts to it whatever the source)
-		clut[1][at] = rgb(d > 0 ? 1.793 * d : 0, d < 0 ? -0.533 * d : 0, 0); // Cr, added
-		clut[2][at] = rgb(0, d < 0 ? -0.213 * d : 0, d > 0 ? 2.112 * d : 0); // Cb, added
-		clut[3][at] = rgb(d < 0 ? -1.793 * d : 0, d > 0 ? 0.533 * d : 0, 0); // Cr, taken away
-		clut[4][at] = rgb(0, d > 0 ? 0.213 * d : 0, d < 0 ? -2.112 * d : 0); // Cb, taken away
-	}
+	make_cluts();
 	dma_channel_initialize(DMA_CHANNEL_GIF, NULL, 0);
 	dma_channel_wait(DMA_CHANNEL_GIF, 0);
 	int x = 306, y = 24, dx = 0, dy = 0, dw, dh; // gsKit's start for 720p (CRT mode 0x52)
@@ -391,60 +466,13 @@ static int gs_setup(void)
 	*GS_REG_DISPLAY2 = GS_SET_DISPLAY(x, y, 0, 0, 1279, 719);
 	*GS_REG_BGCOLOR = GS_SET_BGCOLOR(0, 0, 0);
 	EI();
-	for (int i = 0; i < 5; i++) upload_clut(clut[i], clutp[i] >> 6);
-	framebuffer_t fb = {0};
-	fb.width = 1280, fb.height = 720, fb.psm = GS_PSM_32, fb.mask = 0, fb.address = fb_addr;
-	zbuffer_t z = {0};
-	z.enable = DRAW_DISABLE, z.mask = 1, z.method = ZTEST_METHOD_ALLPASS, z.zsm = GS_ZBUF_32;
-	static qword_t pk[64] __attribute__((aligned(64)));
-	qword_t *q = draw_setup_environment(pk, 0, &fb, &z);
-	q = draw_primitive_xyoffset(q, 0, 0, 0);
-	PACK_GIFTAG(q, GIF_SET_TAG(9, 1, 0, 0, 0, 1), GIF_REG_AD); q++;
-	PACK_GIFTAG(q, GS_SET_TEST(0, 0, 0, 0, 0, 0, 1, 1), GS_REG_TEST); q++;
-	PACK_GIFTAG(q, GS_SET_COLCLAMP(1), GS_REG_COLCLAMP); q++;
-	PACK_GIFTAG(q, GS_SET_DTHE(0), GS_REG_DTHE); q++;
-	PACK_GIFTAG(q, GS_SET_SCISSOR(0, 1279, 0, 719), GS_REG_SCISSOR); q++;
-	PACK_GIFTAG(q, GS_SET_RGBAQ(0, 0, 0, 0x80, 0x3F800000), GS_REG_RGBAQ); q++; // the frame black
-	PACK_GIFTAG(q, GS_SET_PRIM(GS_PRIM_SPRITE, 0, 0, 0, 0, 0, 0, 0, 0), GS_REG_PRIM); q++;
-	PACK_GIFTAG(q, GS_SET_XYZ(0, 0, 0), GS_REG_XYZ2); q++;
-	PACK_GIFTAG(q, GS_SET_XYZ(1280 << 4, 720 << 4, 0), GS_REG_XYZ2); q++;
-	PACK_GIFTAG(q, GS_SET_RGBAQ(0x80, 0x80, 0x80, 0x80, 0x3F800000), GS_REG_RGBAQ); q++;
-	q = draw_finish(q);
-	FlushCache(0);
-	dma_channel_send_normal(DMA_CHANNEL_GIF, pk, q - pk, 0, 0);
-	draw_wait_finish();
+	if (!setup_front(fb_addr, clutp)) return 0;
 	chain_build(ytex >> 6, cbtex >> 6, crtex >> 6, clutp);
 	return 1;
 }
 
-static void sd_select(int addr)
-{
-	static qword_t pk[8] __attribute__((aligned(64)));
-	qword_t *q = pk;
-	PACK_GIFTAG(q, GIF_SET_TAG(2, 1, 0, 0, 0, 1), GIF_REG_AD); q++;
-	PACK_GIFTAG(q, GS_SET_FRAME(addr >> 11, gs_w >> 6, GS_PSM_32, 0), GS_REG_FRAME); q++;
-	PACK_GIFTAG(q, GS_SET_SCISSOR(0, gs_w - 1, 0, gs_h - 1), GS_REG_SCISSOR); q++;
-	dma_channel_send_normal(DMA_CHANNEL_GIF, pk, q - pk, 0, 0);
-	dma_wait_fast();
-}
-
-static void sd_clear(int addr)
-{
-	static qword_t pk[8] __attribute__((aligned(64)));
-	qword_t *q = pk;
-	PACK_GIFTAG(q, GIF_SET_TAG(6, 1, 0, 0, 0, 1), GIF_REG_AD); q++;
-	PACK_GIFTAG(q, GS_SET_FRAME(addr >> 11, gs_w >> 6, GS_PSM_32, 0), GS_REG_FRAME); q++;
-	PACK_GIFTAG(q, GS_SET_SCISSOR(0, gs_w - 1, 0, gs_h - 1), GS_REG_SCISSOR); q++;
-	PACK_GIFTAG(q, GS_SET_RGBAQ(0, 0, 0, 0x80, 0x3F800000), GS_REG_RGBAQ); q++;
-	PACK_GIFTAG(q, GS_SET_PRIM(GS_PRIM_SPRITE, 0, 0, 0, 0, 0, 0, 0, 0), GS_REG_PRIM); q++;
-	PACK_GIFTAG(q, GS_SET_XYZ(0, 0, 0), GS_REG_XYZ2); q++;
-	PACK_GIFTAG(q, GS_SET_XYZ(gs_w << 4, gs_h << 4, 0), GS_REG_XYZ2); q++;
-	dma_channel_send_normal(DMA_CHANNEL_GIF, pk, q - pk, 0, 0);
-	dma_wait_fast(); // PATH3 keeps this clear ahead of the chains; no FINISH tag in this small packet
-}
-
-// SD (640x448 NTSC 480i / 640x512 PAL 576i): two 32-bit buffers, 640x128 Y and 640x64 Cb/Cr textures, same five
-// CLUT passes. graph_set_mode/graph_set_screen set the standard interlaced display registers and flicker filter.
+// One full picture per chain: no band boundaries in the 2x chroma filter. Worst case PAL:
+// 2 x 160 framebuffer pages + 40 Y + 2 x 12 chroma + 1 for all CLUTs = 385 of 512 pages.
 static int gs_setup_sd(int w, int h)
 {
 	u32 clutp[5];
@@ -453,47 +481,21 @@ static int gs_setup_sd(int w, int h)
 	graph_vram_clear();
 	sd_fb[0] = graph_vram_allocate(gs_w, gs_h, GS_PSM_32, GRAPH_ALIGN_PAGE);
 	sd_fb[1] = graph_vram_allocate(gs_w, gs_h, GS_PSM_32, GRAPH_ALIGN_PAGE);
-	int ytex = graph_vram_allocate(640, 128, GS_PSM_8, GRAPH_ALIGN_PAGE);
-	int cbtex = graph_vram_allocate(640, 64, GS_PSM_8, GRAPH_ALIGN_PAGE);
-	int crtex = graph_vram_allocate(640, 64, GS_PSM_8, GRAPH_ALIGN_PAGE);
+	int ytex = graph_vram_allocate(gs_w, gs_h, GS_PSM_8, GRAPH_ALIGN_PAGE);
+	int ch = (gs_h / 2 + 63) & ~63;
+	int cbtex = graph_vram_allocate(chroma_width(), ch, GS_PSM_8, GRAPH_ALIGN_PAGE);
+	int crtex = graph_vram_allocate(chroma_width(), ch, GS_PSM_8, GRAPH_ALIGN_PAGE);
 	for (int i = 0; i < 5; i++) clutp[i] = graph_vram_allocate(16, 16, GS_PSM_32, GRAPH_ALIGN_BLOCK);
 	if (sd_fb[0] < 0 || sd_fb[1] < 0 || ytex < 0 || cbtex < 0 || crtex < 0 || clutp[4] == (u32)-1) return 0;
-	static u32 clut[5][256] __attribute__((aligned(64)));
-	for (int i = 0; i < 256; i++) {
-		int at = (i & 0xe7) | (i & 0x08) << 1 | (i & 0x10) >> 1;
-		double y = 1.164 * (i - 16), d = i - 128;
-		clut[0][at] = rgb(y, y, y);
-		clut[1][at] = rgb(d > 0 ? 1.793 * d : 0, d < 0 ? -0.533 * d : 0, 0);
-		clut[2][at] = rgb(0, d < 0 ? -0.213 * d : 0, d > 0 ? 2.112 * d : 0);
-		clut[3][at] = rgb(d < 0 ? -1.793 * d : 0, d > 0 ? 0.533 * d : 0, 0);
-		clut[4][at] = rgb(0, d > 0 ? 0.213 * d : 0, d < 0 ? -2.112 * d : 0);
-	}
+	make_cluts();
 	graph_set_mode(GRAPH_MODE_INTERLACED, pal ? GRAPH_MODE_PAL : GRAPH_MODE_NTSC, GRAPH_MODE_FIELD, GRAPH_ENABLE);
+	graph_disable_output();
 	graph_set_screen(0, 0, gs_w, gs_h);
 	graph_set_bgcolor(0, 0, 0);
 	graph_set_framebuffer_filtered(sd_fb[0], gs_w, GS_PSM_32, 0, 0);
-	graph_enable_output();
 	dma_channel_initialize(DMA_CHANNEL_GIF, NULL, 0);
-	dma_channel_wait(DMA_CHANNEL_GIF, 0);
-	for (int i = 0; i < 5; i++) upload_clut(clut[i], clutp[i] >> 6);
-	framebuffer_t fb = {0};
-	fb.width = gs_w, fb.height = gs_h, fb.psm = GS_PSM_32, fb.mask = 0, fb.address = sd_fb[0];
-	zbuffer_t z = {0};
-	z.enable = DRAW_DISABLE, z.mask = 1, z.method = ZTEST_METHOD_ALLPASS, z.zsm = GS_ZBUF_32;
-	static qword_t pk[64] __attribute__((aligned(64)));
-	qword_t *q = draw_setup_environment(pk, 0, &fb, &z);
-	q = draw_primitive_xyoffset(q, 0, 0, 0);
-	PACK_GIFTAG(q, GIF_SET_TAG(4, 1, 0, 0, 0, 1), GIF_REG_AD); q++;
-	PACK_GIFTAG(q, GS_SET_TEST(0, 0, 0, 0, 0, 0, 1, 1), GS_REG_TEST); q++;
-	PACK_GIFTAG(q, GS_SET_COLCLAMP(1), GS_REG_COLCLAMP); q++;
-	PACK_GIFTAG(q, GS_SET_DTHE(0), GS_REG_DTHE); q++;
-	PACK_GIFTAG(q, GS_SET_SCISSOR(0, gs_w - 1, 0, gs_h - 1), GS_REG_SCISSOR); q++;
-	q = draw_finish(q);
-	FlushCache(0);
-	dma_channel_send_normal(DMA_CHANNEL_GIF, pk, q - pk, 0, 0);
-	draw_wait_finish();
-	sd_clear(sd_fb[0]);
-	sd_clear(sd_fb[1]);
+	if (!sd_wait(0) || !setup_front(sd_fb[0], clutp)) return 0;
+	graph_enable_output();
 	sd_back = 1, sd_pending = 0;
 	chain_build(ytex >> 6, cbtex >> 6, crtex >> 6, clutp);
 	return 1;
@@ -517,33 +519,26 @@ static int vs_handler(int cause)
 	return 0;
 }
 
-static void draw_sd(u32 frame)
+static int draw_picture(u32 frame, u32 vs)
 {
-	sd_select(sd_fb[sd_back]);
+	if (sd_mode) {
+		sd_target->dw[0] = GS_SET_FRAME(sd_fb[sd_back] >> 11, gs_w >> 6, GS_PSM_32, 0);
+	}
 	for (u32 i = 0; i < refs; i++) {
 		qword_t *r = chain + ref_at[i];
-		r->dw[0] = (r->dw[0] & 0xffffffffull) | (u64)(frame + ref_off[i]) << 32;
+		r->sw[1] = frame + ref_off[i]; // patch only the REF address
 	}
 	FlushCache(0);
 	*GS_REG_CSR = 2; // FINISH cleared
-	for (u32 b = 0; b < bands; b++) {
-		dma_channel_wait(DMA_CHANNEL_GIF, 0);
-		dma_channel_send_chain(DMA_CHANNEL_GIF, chain + band_at[b], 0, 0, 0);
+	if (sd_mode) {
+		dma_channel_send_chain(DMA_CHANNEL_GIF, chain, 0, 0, 0);
+		if (!sd_wait(1)) {
+			sd_failed = stop = 1;
+			return 0;
+		}
+		sd_pending = 1;
+		return 1;
 	}
-	dma_channel_wait(DMA_CHANNEL_GIF, 0);
-	while (!(*GS_REG_CSR & 2)) {} // the back buffer is complete; the next vertical blank shows it
-	sd_pending = 1;
-}
-
-static void draw_behind_beam(u32 frame, u32 vs)
-{
-	if (sd_mode) { draw_sd(frame); return; }
-	for (u32 i = 0; i < refs; i++) {
-		qword_t *r = chain + ref_at[i];
-		r->dw[0] = (r->dw[0] & 0xffffffffull) | (u64)(frame + ref_off[i]) << 32;
-	}
-	FlushCache(0);
-	*GS_REG_CSR = 2; // FINISH cleared
 	for (u32 b = 0; b < bands; b++) {
 		// band b's last line, plus half a band of margin: drawing early tears, drawing late costs nothing (the band has
 		// until the beam comes back). Sleeping, never spinning: this thread outranks the decoder
@@ -555,23 +550,24 @@ static void draw_behind_beam(u32 frame, u32 vs)
 	}
 	dma_channel_wait(DMA_CHANNEL_GIF, 0);
 	while (!(*GS_REG_CSR & 2)) {}
+	return 1;
 }
 
 static void presenter(void *u)
 {
 	(void)u;
 	int skips = 0;
+	const int refresh = ph == 512 ? 90000 / 50 : 90000LL * 1001 / 60000; // PAL vs NTSC / 720p
 	while (!pr_stop) {
 		WaitSema(vs_sema);
+		if (pr_stop) break; // shutdown wakeup is not a vertical blank
 		u32 vs = vs_at, b0 = cycles();
 		if (sd_mode && sd_pending) { // show the buffer drawn during the last refresh, then draw into the other
-			u64 f1 = GS_SET_DISPFB(sd_fb[sd_back] >> 11, gs_w >> 6, GS_PSM_32, 0, 0);
-			u64 f2 = GS_SET_DISPFB(sd_fb[sd_back] >> 11, gs_w >> 6, GS_PSM_32, 0, 1); // +1 line for the flicker filter
+			if (b0 - vs > HZ / 1000) continue; // stale wakeup after a long draw: wait for a fresh blank
 			DI();
-			*GS_REG_DISPFB1 = f1;
-			*GS_REG_DISPFB2 = f2;
+			graph_set_framebuffer_filtered(sd_fb[sd_back], gs_w, GS_PSM_32, 0, 0);
 			EI();
-			sd_back ^= 1, sd_pending = 0;
+			sd_back ^= 1, shown++, sd_pending = 0;
 		}
 		if (live && q_rd < q_wr) {
 			// the oldest waiting, unless three or more are: then the last but one, the rest dropped. Two that came
@@ -579,23 +575,25 @@ static void presenter(void *u)
 			// 30 pictures a second in clumps, and "always the newest" showed 22 of them (console, a game, 2026-11-15)
 			int k = q_wr - q_rd >= 3 ? q_wr - 2 : q_rd;
 			dropped += k - q_rd, d_k = k;
-			draw_behind_beam(q_frame[k % PSV_FRAMES], vs);
+			if (!draw_picture(q_frame[k % PSV_FRAMES], vs)) break;
 			u32 dt = cycles() - b0;
 			if (dt > draw_max) draw_max = dt;
-			shown++, q_rd = k + 1;
+			if (!sd_mode) shown++;
+			q_rd = k + 1;
 		} else if (q_rd < q_wr) {
 			int k = q_rd;
-			long long now = clock90(pr_wall0), due = k * pr_dur, refresh = 90000LL * 1001 / 60000, behind = now - due;
+			long long now = clock90(pr_wall0), due = k * pr_dur, behind = now - due;
 			// too late: dropped, when a newer picture is there to show instead (or very late: the sound runs on).
 			// Dropping with nothing newer queued only left the old one up longer
 			if (behind > 2 * pr_dur && skips < 2 && (q_wr > k + 1 || behind > 6 * pr_dur)) dropped++, skips++, q_rd = k + 1;
 			else if (now + refresh >= due - 90 * 8) { // drawn in this refresh, shown whole from the next one
 				d_k = k, skips = 0;
-				draw_behind_beam(q_frame[k % PSV_FRAMES], vs);
+				if (!draw_picture(q_frame[k % PSV_FRAMES], vs)) break;
 				u32 dt = cycles() - b0; // over ~30 ms the beam is back on bands not yet redrawn: a torn picture
 				if (dt > draw_max) draw_max = dt;
 				if (now + refresh - due > pr_dur) late++;
-				shown++, q_rd = k + 1;
+				if (!sd_mode) shown++;
+				q_rd = k + 1;
 			}
 		}
 	}
@@ -636,6 +634,7 @@ static int play(const nav_source *src, void (*log)(const char *line), nav_stats 
 	int ret = 0, dtid = -1, atid = -1, ptid = -1, vsh = -1, decoded = 0, a_started = 0;
 	ee_thread_status_t me;
 	log_fn = log, source = *src;
+	sd_pending = sd_failed = 0;
 	stop = eof = 0, memset(&ck, 0, sizeof ck);
 	pq_wr = pq_rd = pv_wtot = pv_rtot = pv_wp = 0, s_pics = s_num = s_den = s_w = s_h = in_kbs = 0;
 	a_sent = a_played = 0, a_rate = 48000, a_on = a_queued = a_done = a_ring = 0, a_when = 0;
@@ -662,11 +661,20 @@ static int play(const nav_source *src, void (*log)(const char *line), nav_stats 
 	ee_thread_t at = {.func = audio, .stack = audio_stack, .stack_size = sizeof audio_stack, .gp_reg = &_gp, .initial_priority = 0x28};
 	dtid = CreateThread(&dt);
 	if (!live) atid = CreateThread(&at);
-	StartThread(dtid, NULL);
-	// prebuffer: PREBUF of video or the audio ring 3/4 full, 15 s at most. Live: only the first picture
-	for (int t = 0; t < 1500 && (int)(pv_wtot - pv_rtot) < (live ? 1 : PREBUF) && ring_used(&aring) < ABUF * 3 / 4 && !eof && !stop; t++)
-		usleep(10000);
-	if (eof == 2 || !s_pics) { ret = -1; goto end; }
+	if (dtid < 0 || (!live && atid < 0) || StartThread(dtid, NULL) < 0) {
+		if (dtid >= 0) DeleteThread(dtid);
+		dtid = -1;
+		ret = -2;
+		goto end;
+	}
+	// Tiny pictures can fill all PQ - 1 slots before PREBUF; pv_alloc cannot publish
+	// another until we start decoding. Live only needs the first complete picture.
+	u32 start = (u32)clock();
+	while (!stop && !eof && pq_wr < PQ - 1 && pv_wtot < (live ? 1 : PREBUF) && ring_used(&aring) < ABUF * 3 / 4) {
+		if ((u32)clock() - start >= 15 * CLOCKS_PER_SEC) break;
+		usleep(live ? 1000 : 10000);
+	}
+	if (eof == 2 || !s_pics || (live && !pq_wr && !stop)) { ret = -1; goto end; }
 	nlog("nuld-av: %d pictures of %dx%d at %d/%d, prebuffered %d KB of video, %d KB of sound, %d KB/s in\n", s_pics, s_w, s_h,
 	     s_num, s_den, (int)(pv_wtot - pv_rtot) >> 10, ring_used(&aring) >> 10, in_kbs);
 	if (!((s_w == 1280 && s_h == 720) || (s_w == 640 && (s_h == 448 || s_h == 512)))) { ret = -3; goto end; }
@@ -681,13 +689,24 @@ static int play(const nav_source *src, void (*log)(const char *line), nav_stats 
 	q_frame[0] = (u32)f, q_wr = 1, decoded = 1;
 	ee_sema_t sem = {.init_count = 0, .max_count = 1};
 	vs_sema = CreateSema(&sem);
+	if (vs_sema < 0) { ret = -2; goto end; }
 	ee_thread_t pt = {.func = presenter, .stack = pr_stack, .stack_size = sizeof pr_stack, .gp_reg = &_gp, .initial_priority = 0x20};
 	ptid = CreateThread(&pt);
-	StartThread(ptid, NULL);
+	if (ptid < 0 || StartThread(ptid, NULL) < 0) {
+		if (ptid >= 0) DeleteThread(ptid);
+		DeleteSema(vs_sema);
+		ptid = -1;
+		ret = -2;
+		goto end;
+	}
 	vsh = AddIntcHandler(INTC_VBLANK_S, vs_handler, 0);
+	if (vsh < 0) { ret = -2; goto end; }
 	EnableIntc(INTC_VBLANK_S);
 	// the sound starts with the first picture: started before the GS was set up, it ran ~150 ms ahead
-	if (!live) StartThread(atid, NULL), a_started = 1;
+	if (!live) {
+		if (StartThread(atid, NULL) < 0) { ret = -2; goto end; }
+		a_started = 1;
+	}
 
 	int n = 0, win = 0;
 	u32 dmax = 0, dsum = 0;
@@ -696,7 +715,7 @@ static int play(const nav_source *src, void (*log)(const char *line), nav_stats 
 	while (!stop) {
 		// decoding picture n + 1 rewrites the frame of n + 1 - PSV_FRAMES: drawn (or dropped) first
 		while (!stop && q_rd < n + 2 - PSV_FRAMES) usleep(1000);
-		if (!(f = next_picture())) break;
+		if (stop || !(f = next_picture())) break;
 		u32 t = dec_cyc; // the decoding alone: waiting for the picture to come is not it
 		decoded++, win++, dsum += t, dmax = t > dmax ? t : dmax, n++;
 		q_frame[n % PSV_FRAMES] = (u32)f;
@@ -719,7 +738,7 @@ static int play(const nav_source *src, void (*log)(const char *line), nav_stats 
 		}
 	}
 	if (eof == 3) ret = -5;
-	for (int w = 0; w < 200 && q_rd < q_wr && !stop; w++) usleep(10000); // the last pictures out
+	for (int w = 0; w < 200 && (q_rd < q_wr || sd_pending) && !stop; w++) usleep(10000); // the last pictures out
 	nlog("nuld-av: done: %d decoded, %d shown, %d dropped, %d late\n", decoded, shown, dropped, late);
 end:
 	stop = 1;
@@ -727,11 +746,14 @@ end:
 		pr_stop = 1;
 		SignalSema(vs_sema);
 		for (int w = 0; w < 100 && !pr_done; w++) usleep(10000);
-		DisableIntc(INTC_VBLANK_S);
-		RemoveIntcHandler(INTC_VBLANK_S, vsh);
+		if (vsh >= 0) {
+			DisableIntc(INTC_VBLANK_S);
+			RemoveIntcHandler(INTC_VBLANK_S, vsh);
+		}
 		if (!pr_done) TerminateThread(ptid);
 		DeleteThread(ptid), DeleteSema(vs_sema);
 	}
+	if (sd_failed) { nlog("nuld-av: SD GIF/GS timeout\n"); ret = -4; }
 	psv_close();
 	if (atid >= 0) {
 		if (a_started) { // audsrv is never left in the middle of a call

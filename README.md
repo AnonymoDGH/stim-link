@@ -1,125 +1,80 @@
 # Stim Link
 
-Cliente de streaming PC → PlayStation 2 basado en **NULD Link** y **NULD AV** de Daniel Noé
-(`danielnuld/nuld-link` y `danielnuld/nuld-av`), con mejoras propias para adaptar la salida de vídeo a la
-configuración de la consola y corregir varios fallos del cliente PS2 y del servidor PC.
+Transmite la pantalla y el sonido de Windows a una PlayStation 2 con Ethernet. El juego se ejecuta en el PC. El DualShock 2 se presenta a los juegos como un mando de Xbox 360.
+
+## Inicio con el paquete de Windows
+
+1. Usa una red de confianza. El ejemplo de cable directo usa PC `192.168.10.1` y PS2 `192.168.10.2`, máscara `255.255.255.0`. El protocolo no cifra ni autentica la sesión. No expongas los puertos a Internet.
+2. En el PC necesitas Python 3, FFmpeg en PATH, ViGEmBus para el mando y `python -m pip install vgamepad soundcard numpy pillow`. El paquete incluye `psvpack.exe`. Para esta configuración, abre **Iniciar.bat** una sola vez. Usa TCP y UDP 8099 y UDP 8098. El lanzador solo admite la IP de la PS2 del ejemplo. Para otra, ejecuta `Iniciar.bat --client DIRECCION_DE_LA_PS2`.
+3. Copia `PS2/APPS/StimLink` a `APPS/StimLink` del USB FAT32. Si actualizas la entrada anterior, también puedes poner `link.elf` y `title.cfg` en `APPS/Link`. Basta una de las dos rutas. Conserva `nuld/config.ini`. Para una instalación nueva, adapta `config.example.ini` y guárdalo como `nuld/config.ini`. El cliente también lee `orbit/config.ini` como alternativa.
+4. Abre Stim Link. Selecciona **Escritorio** o un juego y pulsa **Cruz**. Roblox Player aparece si Windows tiene su acceso directo instalado. Si ya está abierto se intenta recuperar su ventana. El PC debe tener la sesión iniciada. Cada experiencia decide si es compatible con mando.
+
+Al terminar, cierra el servidor con Ctrl+C. Si lo arrancaste en segundo plano, termina solo el proceso de Python que ejecuta `Stim Link\link\server\link.py`. En el repositorio se puede ejecutar `python link/server/link.py --client 192.168.10.2` tras compilar el empaquetador (ver abajo). Sin `--client` el servidor admite todos los orígenes que permita el cortafuegos.
+
+## Mando
+
+| Acción | Control |
+| --- | --- |
+| Elegir o avanzar cinco entradas | Cruceta o L1 / R1 |
+| Abrir un juego o aplicar un ajuste | Cruz |
+| Perfil de imagen para la próxima transmisión | Cuadrado |
+| Comprobar recorte, niveles de gris, color y proporciones | Triángulo |
+| Cancelar o cerrar la prueba de TV | Círculo |
+| Volver de la transmisión al menú | L1 + L2 + R1 + R2 + Triángulo |
+| Salir del cliente | L1 + L2 + R1 + R2 + START |
+
+En juego: Cruz = A, Círculo = B, Cuadrado = X y Triángulo = Y. L2 y R2 son digitales. Los dos sticks tienen una zona muerta de 10 pasos. El PC suelta los controles tras 250 ms sin un paquete nuevo y descarta paquetes duplicados o atrasados.
+
+## Imagen
+
+- **Automático:** usa la elección del servidor, `--picture balanced` por defecto. Los ajustes del menú duran hasta cerrar el ELF.
+- **Equilibrado:** en SD reduce la imagen con bicúbico y refuerzo leve de luminancia. En HD con Quick Sync usa el escalado de la GPU.
+- **Detalle:** Lanczos y algo más de nitidez. Prueba este perfil para leer el escritorio. Puede aumentar la carga del PC o marcar halos.
+- **Movimiento:** suaviza bordes; usa la ruta rápida de GPU cuando es posible. No aumenta los FPS.
+- **Clásico:** referencia con escalado básico. Sigue usando las correcciones de color y los límites de transmisión actuales.
+
+El juego y la TV se benefician del modo Juego y del zoom desactivado. Si el círculo del patrón queda ovalado, revisa el formato de la TV y `aspecto`. Para leer texto en SD suele ayudar aumentar la interfaz dentro del juego.
+
+La PS2 no tiene EDID: se usa el ajuste de salida y pantalla de la consola y la región de la ROM. No se puede detectar el cable real ni la resolución máxima de la TV. `Full` se interpreta aquí como panorámico. **No fuerces 720p por vídeo compuesto.**
+
+| Modo automático | Imagen enviada | Cadencia predeterminada |
+| --- | --- | --- |
+| RGB/AV NTSC o SD NTSC | 640×448, salida 480i | 30 fps |
+| RGB/AV PAL o SD PAL | 640×512, salida 576i | 25 fps |
+| Componentes y pantalla Full o 16:9 | 1280×720, salida 720p | 30 fps |
+
+`[video] modo = auto | sd | 480i | 576i | 720p`. Para 720p necesitas componentes o adaptador compatible y una TV que acepte la señal. Si la pantalla queda negra con componentes, prueba a forzar SD. `aspecto = auto | 16:9 | 4:3` controla el formato SD: 16:9 anamórfico o bandas para 4:3. `--no-letterbox` ignora la indicación de bandas de un cliente antiguo. `[ui] idioma = es | en`, `fondo_pc = 1` usa el fondo del escritorio como portada. `[link] directo = 1` salta el menú al arrancar.
+
+El enlace de 10 Mbit/s usa un ritmo de transporte de 1000 KiB/s. Cuando NetMan desconoce la velocidad, se asumen 1000 KiB/s para SD y 2600 para HD. A 100 Mbit/s se usan 2600. `kbs = 0` selecciona esta política; manualmente admite 500–3000. El servidor limita el vídeo según el ritmo anunciado por el ELF y reserva margen para audio, datos PS2V y reenvíos. Límite MPEG-2: 5,5 Mbit/s en SD y 16 en HD (12 por defecto en HD), antes de reducirlo por red. No equivale al caudal total. Si hay cortes en la red directa, prueba `Iniciar.bat --rate 4M`. Sin Intel Quick Sync: `Iniciar.bat --grab gdigrab --encoder mpeg2video`. Otras opciones: `--fps 24|25|30`, `--no-audio`, `--picture balanced|detail|smooth|classic`.
+
+## Cambios y comprobaciones
+
+- Menú nuevo: carátula individual bajo demanda, lista de cinco filas y hasta 24 juegos, prueba de TV, aviso de lanzamiento fallido y controles en español e inglés. El menú usa dos buffers de 32 bits en SD y 16 en HD. `preview/` en el paquete contiene aproximaciones en PC con los atlas reales y un catálogo de prueba.
+- Vídeo SD: dos buffers de 32 bits y una cadena DMA por imagen. Luminancia puntual, crominancia bilineal sin cortes entre bandas. Corregida la predicción diagonal de color. La imagen sigue siendo MPEG-2 I/P 4:2:0, BT.709 de rango limitado.
+- Red: se tolera el falso aviso de enlace caído si la pila funciona. Se validan los ACK, las peticiones y los datagramas. Los mensajes de la consola se guardan en `mass0:/link.txt`.
+- Pruebas en PC: `python link/server/test_link.py`, `python link/tools/preview.py` y `python nuld-av/tools/test_picture.py -v` (con `STIM_TEST_QSV=1` incluye Intel). La vista previa requiere GCC y Pillow. El patrón móvil de 30 imágenes a 640×448 dio 39,16 dB de PSNR Y con Equilibrado frente a 30,37 dB con Clásico en la prueba de Quick Sync. Se compara contra una referencia spline, antes de la salida de TV.
+- `python link/server/check.py --port 18199 --video` comprueba el protocolo con un servidor de prueba separado (`python link/server/link.py --client 127.0.0.1 --port 18199 --pad-port 18198`). Esta prueba captura el escritorio, reemplaza la transmisión del servidor de prueba y descarta los datos. Las pruebas en PC no miden retardo de extremo a extremo, cortes audibles ni calidad física de la TV.
+
+## Compilar y empaquetar
+
+Desde la raíz de las fuentes con PS2DEV, PS2SDK y los ports de libmad instalados:
+
+```sh
+bash build.sh
+```
+
+Salida: `dist/link.elf`. En Windows con MinGW, Git y Python:
+
+```powershell
+gcc -O2 -static -o nuld-av/tools/psvpack.exe nuld-av/tools/psvpack.c
+python link/tools/preview.py
+python package.py
+```
+
+`package.py` genera `dist/Stim-Link.zip` y adjunta `Fuentes.zip` con los archivos bajo control de Git. Para empaquetar de nuevo desde el ZIP de fuentes, inicializa un repositorio local y añade sus archivos a Git antes de ejecutar `package.py`.
 
 ## Créditos y licencias
 
-- **NULD Link** (cliente PS2 y servidor PC): © Daniel Noé, `https://github.com/danielnuld/nuld-link`, **GPLv3**
-  (ver `link/LICENSE`).
-- **NULD AV** (reproductor PS2, `netring.irx` y herramientas PC): © Daniel Noé,
-  `https://github.com/danielnuld/nuld-av`, **MIT** (ver `nuld-av/LICENSE`).
+Stim Link deriva de [NULD Link](https://github.com/danielnuld/nuld-link/tree/48356a21aee2e937f9d90005229dcd4ea839dec7) de Daniel Noé (GPLv3, `link/LICENSE`) y [NULD AV](https://github.com/danielnuld/nuld-av/tree/37cec7bb3736365f58e4ac81c0212dc5b74c70e1) de Daniel Noé (MIT, `nuld-av/LICENSE`). Se mantienen sus avisos. `nuld-av/src/psvdec.c` y `mc.s` proceden de libmpeg de ps2sdk, © 2006–2007 Eugene Plotnikov, Academic Free License 2.0 (`nuld-av/LICENSE-AFL-2.0`). Tipos Archivo, IBM Plex Mono y Michroma, SIL OFL 1.1 (`link/tools/fonts`). Cambios de Stim Link: 18 de diciembre de 2026. La documentación y el sitio originales de `link/site` se conservan como referencia histórica.
 
-Stim Link conserva ambos proyectos como base y mantiene sus licencias y avisos de copyright. Los cambios
-propios están descritos abajo y en el historial de git.
-
-## Detección de vídeo («¿cuánto soporta la TV?»)
-
-**Limitación real:** la PS2 no tiene EDID/DDC ni forma de preguntar a la TV qué modos acepta. Lo único que
-sabe la consola es:
-
-1. Su **configuración OSD** (`GetOsdConfigParam` → `ConfigParam`):
-   - `screenType`: `4:3`, `full` o `16:9`.
-   - `videoOutput`: salida RGB/SCART (`RGB`) o por componentes (`component`).
-2. Su **región** (nombre de ROM): consola NTSC o PAL.
-
-Con eso, en modo automático Stim Link elige la opción más compatible:
-
-| Ajuste PS2 | Salida elegida |
-|---|---|
-| Componentes + pantalla 16:9 | **720p** (1280×720, como el NULD Link original) |
-| Cualquier otro caso (RGB/AV, 4:3 o full) | **SD entrelazado**: 480i en NTSC o 576i en PAL |
-
-En SD el cliente pide al PC el tamaño exacto de la trama:
-- TV 16:9: 640×448 (NTSC) o 640×512 (PAL) anamórfico, llena la pantalla.
-- TV 4:3: 640×448 / 640×512 con el contenido 16:9 en 3/4 de la altura y bandas negras arriba y abajo.
-- El menú y la pantalla de carga se dibujan con la misma relación de aspecto y escalado.
-
-La etiqueta del modo (por ejemplo `TV: 480i (SD NTSC 4:3, bandas)`) aparece en la pantalla de conexión y en
-`mass0:/link.txt` / puerto serie, junto con los valores OSD detectados y el motivo de la decisión.
-
-### Forzar el modo
-
-Si tu TV admite 720p por componentes pero la PS2 está configurada en 4:3, o al contrario quieres forzar SD,
-añade a `mass0:/nuld/config.ini`:
-
-```ini
-[video]
-modo = auto      ; auto | 720p | 480i | 576i | sd
-aspecto = auto   ; auto | 16:9 | 4:3
-```
-
-`modo = 720p` fuerza 1280×720 aunque la configuración OSD sea RGB/4:3 (necesita cable por componentes y una TV
-compatible). Si con 720p ves «sin señal», deja `modo = auto` o prueba `480i`/`576i`.
-
-## Cambios respecto a NULD Link / NULD AV
-
-### Cliente PS2 (`link/` y `nuld-av/`)
-
-- **Detección y adaptación de vídeo** (`link/video.c`, `link/video.h`): lectura de `ConfigParam` y región antes de
-  inicializar el GS; selección 720p / SD 480i / SD 576i; registro en `link.txt` y aviso visible.
-- **Motor gráfico adaptable** (`link/gfx.c`): el lienzo de 1280×720 se escala al framebuffer SD (640×448 o
-  640×512); framebuffer, modo entrelazado, filtro de parpadeo y letterbox 4:3; el camino de 720p queda igual.
-- **Reproductor SD en `nuld-av/src/nav.c`**:
-  - Acepta 640×448 / 640×512 además de 1280×720.
-  - Dos framebuffers de 32 bits (cabe en los 4 MB del GS) con doble búfer y volteo en el siguiente vertical
-    blank, en lugar de perseguir el haz banda a banda.
-  - `chain_build` admite 640 px de ancho y dibuja una sola tira horizontal en SD (mitad de trabajo).
-  - CLUTs y conversión BT.709 iguales que en 720p.
-- **Nueva petición al servidor** (`nuld-av/src/navnet.c`, `include/nuldav.h`): `nav_net_open_size()` añade
-  `WxH` y `l` (letterbox) a la petición `fast ...`; los servidores antiguos ignoran los tokens extra.
-- **Correcciones de red**:
-  - `navnet.c`: el ACK del anillo solo avanza si el RPC al IOP tuvo éxito; `nav_net_gaps()` devuelve 0 por TCP
-    (antes devolvía el código de error de `recv`).
-  - `iop/netring/netring.c`: si falla `lwip_connect` o `CreateThread` tras instalar el hook de smap, se
-    desregistra el hook, se limpia `f_on` y se cierra el socket (antes el módulo quedaba atascado).
-- **Correcciones en `link/link.c`**:
-  - `get_body()` más robusto con cabeceras repartidas y piezas grandes; no escribe si el destino es `NULL`/0
-    (antes `/launch/<n>` usaba el mismo búfer como origen y destino con tamaño 0).
-  - Al salir de un stream se envía un paquete neutro de mando para soltar botones en el PC.
-  - El splash se redibuja correctamente si `[video]` cambia el modo tras leer `config.ini`.
-
-### Servidor PC (`link/server/link.py`, `nuld-av/tools/livesrv.py`, `fastsrv.py`)
-
-- `fastsrv.py` pasa a `open_stream` todos los tokens de la petición.
-- `link.py` interpreta `play [once] [WxH] [l]` y crea el `Live` con el tamaño pedido; sin tokens (PS2 antiguo)
-  sigue usando 1280×720.
-- `livesrv.py` escala la captura a `WxH`; con letterbox escala a 640×(3/4 de la altura) y rellena con bandas
-  negras (`pad`). En SD con Quick Sync usa el codificador QSV con filtros software si hay letterbox.
-
-## Estructura
-
-```
-Stim Link/
-  link/          cliente PS2 + servidor PC (fork de nuld-link, GPLv3)
-  nuld-av/       reproductor PS2 + herramientas PC (fork de nuld-av, MIT)
-  dist/          artefacto compilado link.elf (ignorado por git)
-  build.sh       compilación con el toolchain ps2dev
-```
-
-## Compilar
-
-Con ps2dev (ps2sdk + gsKit) en el `PATH` y las variables `PS2DEV`, `PS2SDK`, `GSKIT`:
-
-```sh
-./build.sh
-```
-
-El resultado es `link/link.elf`. En Windows con WSL1/WSL2 se puede usar el mismo script desde la ruta
-`/mnt/c/.../Stim Link/build.sh`.
-
-## Uso
-
-1. Copia `link/link.elf` a `E:/APPS/Link/link.elf` en el USB de la PS2.
-2. En el PC ejecuta el servidor (`link/server/link.py`, o el bundle actualizado `NULD-Link-2.0/start.bat`)
-   con `nuld-av/tools` al lado.
-3. En `E:/nuld/config.ini` configura `[link] servidor` y `[red]` como antes.
-
-## Estado de pruebas
-
-- Compilación completa de `libnuldav.a`, `netring.irx` y `link.elf` con el toolchain ps2dev: correcta.
-- Servidor PC probado con una petición UDP `fast 500 play 12345 640x448 l`: responde con cabecera
-  `psv ... 640 448` y la ruta de letterbox de `livesrv.py` funciona.
-- Pendiente de probar en la PS2 física: el enlace Ethernet del equipo seguía negociando a 10 Mbps half duplex
-  (`Error de red -2` en `link.txt`), por lo que el cliente no llega a abrir el stream.
+Referencias técnicas: [modos y filtro de PS2SDK](https://github.com/ps2dev/ps2sdk/blob/master/ee/graph/src/graph_mode.c), [reservas de VRAM](https://github.com/ps2dev/ps2sdk/blob/master/ee/graph/src/graph_vram.c), [escalador FFmpeg](https://ffmpeg.org/ffmpeg-scaler.html) y [filtros de vídeo](https://ffmpeg.org/ffmpeg-filters.html).

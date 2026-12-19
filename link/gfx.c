@@ -116,7 +116,7 @@ int main(void)
 	assert(gfx_text_width(f, "AB") == f->g['A' - 32].adv + f->g['B' - 32].adv + 4); // between glyphs only
 	tracking = 0;
 	assert(gfx_text_width(f, "t\xC3\xA9") == f->g['t' - 32].adv + f->g[96].adv && f->g[96].w > 0); // é baked
-	assert(gfx_font_logo.g['N' - 32].w > 0 && gfx_font_logo.g['A' - 32].w == 0); // logo: "NULD" only
+	for (const char *c = "STIMLINK"; *c; ++c) assert(gfx_font_logo.g[*c - 32].w > 0);
 	s = "\xC3\xA8\xC5\x93";                              // e-grave, oe: the ui font bakes both
 	int eg = next_glyph(f, &s), oe = next_glyph(f, &s);
 	assert(eg >= 95 && oe >= 95 && f->g[eg].w > 0 && f->g[oe].w > 0 && !*s);
@@ -167,7 +167,7 @@ static zbuffer_t z;
 static int back = 1;
 static packet_t *pk;
 static qword_t *q, *tag, *qend;
-static unsigned long long cur_tex0, font_tex0, ui_tex0, glow_tex0, orb56_tex0, orb110_tex0;
+static unsigned long long cur_tex0, font_tex0, ui_tex0, glow_tex0;
 static int slot = -1, alpha = 0x80, cur_filter, cur_dither, vsync_sema = -1, vsync_handler_id = -1;
 static int mesh_fb = -1, mesh_z = -1; // gfx_mesh: 64x64 CT16 target + 64x64 Z16, one page each (ps2tek:110)
 // Active framebuffer and the mapping from the 1280x720 drawing canvas to it. HD: 1:1. SD 16:9: anamorphic full
@@ -235,11 +235,20 @@ static int vsync_handler(int cause) // VBLANK_S: wake the render thread (gfx_fli
 	return 0;
 }
 
+static void present(int i)
+{
+	// ps2sdk enables RC2 alone in progressive mode; the filtered helper would offset it by a line.
+	if (fb_w == GFX_W) graph_set_framebuffer(1, fb[i].address, fb_w, fb[i].psm, 0, 0);
+	else graph_set_framebuffer_filtered(fb[i].address, fb_w, fb[i].psm, 0, 0);
+}
+
 int gfx_init(void)
 {
 	// may be called again: after nuld-av's player, which takes the GS and leaves its own mode (link.c play)
 	if (!pk) pk = packet_init(PACKET_QW, PACKET_NORMAL);
-	back = 0;
+	if (!pk) return 0;
+	back = cur_dither = tracking = 0;
+	alpha = 0x80;
 	dma_channel_initialize(DMA_CHANNEL_GIF, NULL, 0);
 	dma_channel_fast_waits(DMA_CHANNEL_GIF);
 
@@ -258,12 +267,15 @@ int gfx_init(void)
 		}
 	}
 	graph_vram_clear();
-	int fbh = (fb_h + 63) / 64 * 64; // height rounded to whole CT16 pages (64 lines)
+	// In SD two CT32 buffers leave over 1.5 MiB available. At 720p keep CT16.
+	int psm = vi->hd ? GS_PSM_16 : GS_PSM_32;
+	int fbh = vi->hd ? (fb_h + 63) / 64 * 64 : fb_h;
 	for (int i = 0; i < 2; i++) {
-		fb[i] = (framebuffer_t){ .width = fb_w, .height = fb_h, .psm = GS_PSM_16, .mask = 0 };
-		fb[i].address = graph_vram_allocate(fb_w, fbh, GS_PSM_16, GRAPH_ALIGN_PAGE);
+		fb[i] = (framebuffer_t){ .width = fb_w, .height = fb_h, .psm = psm, .mask = 0 };
+		fb[i].address = graph_vram_allocate(fb_w, fbh, psm, GRAPH_ALIGN_PAGE);
+		if (fb[i].address < 0) return 0;
 	}
-	vram_lo = fb[1].address + fb_w * fbh / 2; // CT16 = 2 px per word
+	vram_lo = fb[1].address + fb_w * fbh / (vi->hd ? 2 : 1);
 	vram_hi = 1048576;                        // GS VRAM in words (ps2tek:110)
 	z = (zbuffer_t){ 0 };
 
@@ -280,7 +292,7 @@ int gfx_init(void)
 		graph_set_screen(0, 0, fb_w, fb_h);
 	}
 	graph_set_bgcolor(0, 0, 0);
-	graph_set_framebuffer_filtered(fb[0].address, fb_w, GS_PSM_16, 0, 0);
+	present(0);
 
 	// alpha test NOTEQUAL 0 and ALPHA = (Cs - Cd) * As + Cd come from draw_setup_environment (ps2sdk draw.c)
 	qword_t *e = draw_setup_environment(pk->data, 0, &fb[back], &z);
@@ -293,7 +305,7 @@ int gfx_init(void)
 	cur_filter = 0;
 	for (int i = 0; i < 2; i++) { // black in both buffers before output starts: VRAM garbage looked like a crash
 		gfx_begin();
-		gfx_rect(0, -2000, GFX_W, GFX_H + 4000, 0); // also the letterbox bars in SD 4:3
+		gfx_rect(0, -200, GFX_W, GFX_H + 400, 0); // also the letterbox bars in SD 4:3
 		gfx_end();
 		back ^= 1;
 	}
@@ -316,10 +328,6 @@ int gfx_init(void)
 	for (int i = 0; i < 256; i++) ramp[i] = (unsigned)(i * 0x80 / 255) << 24 | 0xFFFFFF;
 	if (!gfx_tex_upload(&t, ui_glow, UI_GLOW, UI_GLOW, GS_PSM_8, ramp)) return 0;
 	glow_tex0 = t.tex0;
-	if (!gfx_tex_upload(&t, ui_orb56, UI_ORB56, UI_ORB56, GS_PSM_8, ui_orb56_clut)) return 0;
-	orb56_tex0 = t.tex0;
-	if (!gfx_tex_upload(&t, ui_orb110, UI_ORB110, UI_ORB110, GS_PSM_8, ui_orb110_clut)) return 0;
-	orb110_tex0 = t.tex0;
 	mesh_fb = vram_alloc(2048, 0); // optional: without it gfx_mesh draws nothing and the caller keeps its glyph
 	mesh_z = mesh_fb < 0 ? -1 : vram_alloc(2048, 0);
 	printf("gfx: VRAM words left %d, mesh target %d\n", vram_hi - vram_lo, mesh_z >= 0);
@@ -485,6 +493,8 @@ static void tquad16(unsigned long long tex0, int x0, int y0, int x1, int y1, int
                     unsigned top, unsigned bottom, int linear)
 {
 	if (!tex0 || !room(16)) return;
+	// Every quad is minified in SD, even when the virtual canvas size matches the atlas.
+	if (fb_w != GFX_W) linear = 1;
 	filter(linear);
 	if (!linear) // the console's GS samples point-filtered quads half a texel up: without this, the row above
 		u += 8, v += 8, u2 += 8, v2 += 8; // shows as a line over each glyph (test pattern row C, 2026-10-01)
@@ -511,13 +521,6 @@ void gfx_icon_scaled(int id, int x, int y, int w, int h, unsigned top, unsigned 
 	        (r[1] + r[3]) << 4, top, bottom, w != r[2] || h != r[3]);
 }
 
-void gfx_orb(int x, int y, int size) // baked at 56 (header) and 110 (splash): pixel-exact there, bilinear between
-{
-	int n = size == UI_ORB56 ? UI_ORB56 : UI_ORB110;
-	tquad16(n == UI_ORB56 ? orb56_tex0 : orb110_tex0, x << 4, y << 4, (x + size) << 4, (y + size) << 4, 0, 0, n << 4,
-	        n << 4, 0xFFFFFF, 0xFFFFFF, size != n);
-}
-
 void gfx_glow(int x, int y, int w, int h, unsigned top, unsigned bottom)
 {
 	tquad16(glow_tex0, x << 4, y << 4, (x + w) << 4, (y + h) << 4, 0, 0, UI_GLOW << 4, UI_GLOW << 4, top, bottom, 1);
@@ -525,6 +528,7 @@ void gfx_glow(int x, int y, int w, int h, unsigned top, unsigned bottom)
 
 void gfx_dither(int on) // GS ordered dither on the CT16 writes: for soft gradients and glows only
 {
+	if (fb[back].psm == GS_PSM_32) on = 0;
 	if (on == cur_dither || !room(1)) return;
 	PACK_GIFTAG(q, GS_SET_DTHE(on), GS_REG_DTHE); q++;
 	cur_dither = on;
@@ -574,7 +578,7 @@ static void flush(void) // send what is queued (DMA only) and open a new A+D blo
 void gfx_image(const void *pix, int w, int h, int x, int y, int dw, int dh)
 {
 	if (slot < 0 || w > SLOT_W) return;
-	int scaled = dw != w || dh != h;
+	int scaled = fb_w != GFX_W || dw != w || dh != h;
 	// TCC=0: alpha from the vertex. PATH3 keeps the order, so each band's upload cannot overwrite the slot before
 	// the previous band's quad is drawn (phase-2 design). DMA waits only.
 	unsigned long long tex0 = GS_SET_TEX0(slot >> 6, SLOT_W / 64, GS_PSM_16, log2up(SLOT_W), log2up(SLOT_H), 0, 0, 0,
@@ -586,9 +590,13 @@ void gfx_image(const void *pix, int w, int h, int x, int y, int dw, int dh)
 		e = draw_texture_flush(e);
 		dma_channel_send_chain(DMA_CHANNEL_GIF, pk->data, e - pk->data, 0, 0);
 		dma_wait_fast();
+		// Clamp the short last band. Linear sampling must never pull pixels from the previous band.
+		if (!room(18)) return;
+		PACK_GIFTAG(q, GS_SET_CLAMP(2, 2, 0, w - 1, 0, bh - 1), GS_REG_CLAMP); q++;
 		tquad16(tex0, x << 4, (y << 4) + r0 * dh * 16 / h, (x + dw) << 4, (y << 4) + (r0 + bh) * dh * 16 / h, 0, 0,
 		        w << 4, bh << 4, 0xFFFFFF, 0xFFFFFF, scaled);
 	}
+	if (room(1)) { PACK_GIFTAG(q, GS_SET_CLAMP(1, 1, 0, 0, 0, 0), GS_REG_CLAMP); q++; }
 }
 
 // IPU pictures (phase 15): the slot's 8 pages hold a 256x64 CT32 band; each band is sent as a DMA chain of
@@ -689,7 +697,7 @@ int gfx_mesh(const unsigned short *tex, const gfx_vtx *v, int n, int x, int y)
 		q++;
 	}
 	// back to the screen, as draw_setup_environment left it (z = {0}: ZBUF masked, Z test always)
-	ad(GS_SET_FRAME(fb[back].address >> 11, fb_w >> 6, GS_PSM_16, 0), GS_REG_FRAME);
+	ad(GS_SET_FRAME(fb[back].address >> 11, fb_w >> 6, fb[back].psm, 0), GS_REG_FRAME);
 	ad(GS_SET_ZBUF(0, 0, 1), GS_REG_ZBUF);
 	ad(GS_SET_SCISSOR(0, fb_w - 1, 0, fb_h - 1), GS_REG_SCISSOR);
 	ad(GS_SET_FBA(1), GS_REG_FBA);
@@ -766,7 +774,7 @@ void gfx_flip(void)
 {
 	while (PollSema(vsync_sema) >= 0) {} // drop a vblank that already passed: wait for the next one
 	WaitSema(vsync_sema);
-	graph_set_framebuffer_filtered(fb[back].address, fb_w, GS_PSM_16, 0, 0);
+	present(back);
 	back ^= 1;
 }
 #endif

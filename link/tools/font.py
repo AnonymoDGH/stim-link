@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bake the ORBIT fonts (tools/fonts, all SIL OFL 1.1) into font_data.c: one 512-wide PSMT4 alpha atlas + glyph tables.
+"""Bake the Stim Link fonts (tools/fonts, all SIL OFL 1.1) into font_data.c: one 512-wide PSMT4 alpha atlas + glyph tables.
 
 usage: font.py [OUT.c]  (default: font_data.c next to the Makefile)  |  font.py --selftest
 Fonts and sizes: design of openspec change phase-4-orbit-style. Glyph i < 95 is ASCII 32 + i; i >= 95 is EXTRAS[i - 95] (ui: all, title / mono: BASE, then FALLBACK).
@@ -15,20 +15,19 @@ FONTS = ROOT / "tools" / "fonts"
 ASCII = "".join(chr(c) for c in range(32, 127))
 BASE = "áéíóúñÁÉÍÓÚÑü¿¡·"                         # Spanish UI text, in every font
 # the other Latin-1 letters and French oe / quotes, for subtitles: only the ui font bakes them (the atlas has no room
-# for three sizes: 12 pages and ~6 KB of VRAM left), the others draw FALLBACK (the ASCII base) instead
+# for three sizes: 16 pages total), the others draw FALLBACK (the ASCII base) instead
 MORE = "".join(chr(c) for c in range(0xC0, 0x100) if c not in (0xD7, 0xF7) and chr(c) not in BASE) + "\u0153\u0152\u00ab\u00bb\u00b0\u00ba\u00aa"
 EXTRAS = BASE + MORE                              # gfx.c decodes 2-byte UTF-8 to these (GFX_EXTRAS)
 SPECIAL = {"\u00df": "s", "\u00e6": "a", "\u00c6": "A", "\u0153": "o", "\u0152": "O", "\u00f8": "o", "\u00d8": "O", "\u00f0": "d", "\u00d0": "D",
            "\u00fe": "p", "\u00de": "P", "\u00ab": '"', "\u00bb": '"', "\u00b0": "o", "\u00ba": "o", "\u00aa": "a", "\u00bf": "?", "\u00a1": "!", "\u00b7": "."}
 # name, file, px, variation axes in the font's order (None = static font), characters to bake (None = all).
-# NULD (canvas "NULD — identidad"): Archivo at 125 % width for titles, Archivo for the interface, IBM Plex Mono for
-# data; the logo itself is vector (tools/logo.py), "logo" is only a small Michroma NULD. The atlas must stay at
-# 512x384 or under: at 1280x720 the two framebuffers leave the GS no room for more (gfx_init: 3200 words free)
-SPECS = (("title", "Archivo.ttf", 38, (700, 125), ASCII + BASE),
-         ("ui", "Archivo.ttf", 17, (500, 100), None),
-         ("mono", "IBMPlexMono-Regular.ttf", 14, None, ASCII + BASE),
-         ("logo", "Michroma-Regular.ttf", 60, None, "NULD"))
-AW, PAGE_H, MAX_PAGES = 512, 128, 12               # PSMT4 page 128x128 -> 4 pages per 128 rows at 512 wide
+# At 720p we trade the two unused orb textures for four more pages of type.
+# Generous stems survive downsampling and interlaced output.
+SPECS = (("title", "Archivo.ttf", 48, (770, 100), ASCII + BASE),
+         ("ui", "Archivo.ttf", 30, (630, 100), None),
+         ("mono", "IBMPlexMono-Medium.ttf", 22, None, ASCII + BASE),
+         ("logo", "Michroma-Regular.ttf", 30, None, "STIM LINK"))
+AW, PAGE_H, MAX_PAGES = 512, 128, 16
 PAD = 2                                            # blank texels between glyphs (phase-3 known issue)
 
 

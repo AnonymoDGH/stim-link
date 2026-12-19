@@ -857,13 +857,14 @@ _psv_put_chroma_XY:
     pnor    $t9, $zero, $zero
     ld      $a0,   0($a1)
     ld      $v0,  64($a1)
-    mtsab   $zero, 1
     ld      $a4, 384($a1)
     ld      $a5, 448($a1)
     pcpyld  $a0, $a4, $a0
     pcpyld  $v0, $a5, $v0
     qfsrv   $a0, $a0, $a0
     qfsrv   $v0, $v0, $v0
+    # Only switch to the adjacent column after aligning both first-row samples at cx.
+    mtsab   $zero, 1
     psrlh   $t9, $t9, 15
     psllh   $t9, $t9, 1
     addu    $a1, $a1, $a7
