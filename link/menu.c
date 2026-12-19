@@ -147,6 +147,8 @@ static const char *description(int i)
 		case 1: return L("Para texto y juegos\nde uso diario.", "For text and\neveryday play.");
 		case 2: return L("Bordes más nítidos.\nUsa más CPU.", "Sharper edges.\nUses more CPU.");
 		case 3: return L("Suaviza la imagen\nen movimiento.", "Softer edges\nin motion.");
+		case 5: return L("Para cable amarillo.\nReduce el parpadeo\ny suaviza el color.","For composite video.\nReduces flicker\nand colour noise.");
+		case 6: return L("Ajusta la nitidez\nsegún el contraste\nde cada zona.","Adjusts sharpness\nusing the local\ncontrast.");
 		case 4: return L("Escalado básico\npara comparar.", "Basic scaling\nfor comparison.");
 		default: return L("Usa el perfil\nelegido en el PC.", "Uses the preset\nchosen on the PC.");
 	}
@@ -159,6 +161,8 @@ const char *ui_profile(int i)
 		case 2: return L("Detalle","Detail");
 		case 3: return L("Movimiento","Motion");
 		case 4: return L("Clásico","Classic");
+		case 5: return L("Compuesto","Composite");
+		case 6: return L("Adaptativo","Adaptive");
 		default: return L("Automático","Automatic");
 	}
 }
@@ -193,66 +197,168 @@ static void calibration(const stim_library *l)
 	hint(96,UI_CIRCLE_14,L("Volver","Back"),0xFFA898);
 }
 
-void ui_menu(const stim_library *l, int page, float focus, float seconds)
+static void grid_label(int x, int y, const char *s, unsigned color)
+{
+	char text[96];
+	snprintf(text,sizeof text,"%s",s);
+	char *p=text;
+	for (int row=0; row<3 && *p; row++) {
+		if (row==2 || gfx_text_width(UI,p)<=192) {
+			fit(UI,x,y+row*36,p,192,color);
+			break;
+		}
+		char *last=NULL, *end=p;
+		while (*end) {
+			if (*end==' ') last=end;
+			char *next=end+1;
+			while ((*next&0xc0)==0x80) ++next;
+			char keep=*next;
+			*next=0;
+			int width=gfx_text_width(UI,p);
+			*next=keep;
+			if (width>192) break;
+			end=next;
+		}
+		if (last && last>p) end=last;
+		if (end==p) break;
+		char keep=*end;
+		*end=0;
+		gfx_text(UI,x,y+row*36,p,color);
+		*end=keep;
+		p=end;
+		while (*p==' ') ++p;
+	}
+}
+
+static void grid(const stim_library *l)
+{
+	int start=l->selected/6*6;
+	char pos[24];
+	snprintf(pos,sizeof pos,"%02d / %02d",l->selected+1,l->count);
+	right(MONO,1184,141,pos,SUB);
+	fit(UI,94,134,l->item[l->selected].name,920,PAPER);
+	for (int j=0; j<6 && start+j<l->count; j++) {
+		int i=start+j, active=i==l->selected, x=92+(j%3)*372, y=193+(j/3)*201;
+		const stim_entry *item=&l->item[i];
+		gfx_rrect(x,y,352,183,18,active?PAPER:0x233B60,active?0xC2F5F0:0x132649);
+		if (item->cover) gfx_image(item->cover,COVER_W,COVER_H,x+14,y+14,108,155);
+		else {
+			unsigned c=i ? 0x4D5BBA : 0x177D91;
+			gfx_rrect(x+14,y+14,108,155,9,c,INK);
+			gfx_alpha(65);
+			gfx_glow(x+14,y+25,108,108,MINT,PAPER);
+			gfx_alpha(128);
+			if (i) gfx_icon_scaled(UI_PLAY_18,x+46,y+66,44,44,PAPER,MINT);
+			else { frame(x+39,y+66,58,40,4,PAPER); gfx_rect(x+54,y+112,28,4,PAPER); }
+		}
+		grid_label(x+140,y+23,item->name,active ? INK : PAPER);
+		gfx_text(MONO,x+140,y+137,item->source,active ? 0x20576A : MINT);
+	}
+}
+
+static void library(const stim_library *l, float focus)
+{
+	int sel=l->selected,count=l->count;
+	int first=count<=5 || sel<3 ? 0 : sel>=count-3 ? count-5 : sel-2;
+	const stim_entry *item=&l->item[sel];
+	gfx_alpha(45);
+	gfx_rrect(88,143,320,452,18,0,0);
+	gfx_alpha(128);
+	if (item->cover) gfx_image(item->cover,COVER_W,COVER_H,96,144,304,436);
+	else dusk(96,144,sel,item->source);
+	frame(96,144,304,436,2,0x8FAED8);
+	gfx_text(UI,470,128,L("Biblioteca","Library"),PAPER);
+	char pos[24];
+	snprintf(pos,sizeof pos,"%02d / %02d",sel+1,count);
+	right(MONO,1182,133,pos,SUB);
+	float delta=focus-sel;
+	int shift=(int)(8*(delta < -1 ? -1 : delta > 1 ? 1 : delta));
+	for (int row=0; row<5 && first+row<count; row++) {
+		int i=first+row, active=i==sel, top=188+row*80;
+		const char *tag=l->item[i].source;
+		int ty=top+(active?shift:0);
+		if (active) {
+			gfx_rrect(448,ty,724,72,18,PAPER,0xD7F3F9);
+			gfx_rrect(462,ty+18,7,36,3,0x146B76,0x146B76);
+		} else {
+			gfx_alpha(62);
+			gfx_rrect(448,ty,724,72,18,0x1F365A,0x142848);
+			gfx_alpha(128);
+		}
+		fit(UI,486,ty+18,l->item[i].name,628-gfx_text_width(MONO,tag),active ? INK : PAPER);
+		right(MONO,1144,ty+22,tag,active ? 0x264A69 : SUB);
+	}
+	if (count>5) {
+		int height=392*5/count;
+		gfx_rrect(1186,188,6,392,3,0x334F71,0x334F71);
+		gfx_rrect(1186,188+(392-height)*first/(count-5),6,height,3,MINT,MINT);
+	}
+}
+
+static const char *motion_name(int i)
+{
+	if (i==1) return L("Captura directa","Direct capture");
+	if (i==2) return L("Interpolación","Interpolation");
+	return L("Normal","Normal");
+}
+
+static void settings(const stim_library *l)
+{
+	int hz=l->hz ? l->hz : 60;
+	char fps[64], format[64];
+	snprintf(fps,sizeof fps,"%s  %d",motion_name(l->motion),l->motion ? hz : hz/2);
+	snprintf(format,sizeof format,"%d x %d   /   %s",l->hz ? 640 : 1280,l->hz==50 ? 512 : l->hz ? 448 : 720,l->mode);
+	gfx_text(TITLE,92,148,L("Imagen","Picture"),PAPER);
+	gfx_text(MONO,94,221,format,SUB);
+	const char *note=description(l->picture);
+	if (l->setting==1) note=l->motion==2 ?
+		L("Mezcla fotogramas.\nPuede dejar estelas\ny añadir retardo.","Blends frames.\nMay cause ghosting\nand extra lag.") :
+		l->motion==1 ? L("Más fluidez si el PC\nsigue el ritmo.\nUsa más recursos.","Smoother if the PC\ncan keep up.\nMore GPU load.") :
+		L("Más datos por\nfotograma y menos\ncarga para el PC.","More bits per frame\nand less load\non the PC.");
+	if (l->setting==2) note=l->budget==1 ?
+		L("Prueba en una red\nestable. Si hay cortes,\nvuelve a Auto.","Try on a stable link.\nIf it stutters, use\nAuto.") :
+		L("Baja el límite si hay\ncortes en escenas\ncon movimiento.","Lower this if motion\ncauses stutter.");
+	gfx_text(UI,94,315,note,MINT);
+	if (l->motion) gfx_text(MONO,94,506,L("Ritmo experimental","Experimental rate"),0xFFD2A9);
+	const char *labels[]={L("Perfil","Preset"),L("Fotogramas por segundo","Frames per second"),L("Límite de vídeo","Video limit")};
+	const char *rates[]={"Auto  /  5.5 Mbps","6.2 Mbps","4.5 Mbps","3.5 Mbps"};
+	const char *values[]={ui_profile(l->picture),fps,l->hz ? rates[l->budget] : L("Según el PC","PC setting")};
+	for (int i=0;i<3;i++) {
+		int top=142+i*146, active=i==l->setting;
+		gfx_rrect(480,top,706,128,20,active ? PAPER : 0x20385B,active ? 0xD7F3F9 : 0x16294A);
+		center(MONO,833,top+21,labels[i],active ? 0x255578 : SUB);
+		center(UI,833,top+64,values[i],active ? INK : PAPER);
+		if (active) {
+			gfx_text(TITLE,510,top+34,"<",0x185A6C);
+			gfx_text(TITLE,1126,top+34,">",0x185A6C);
+		}
+	}
+	hint(94,UI_CROSS_14,L("Aplicar","Apply"),MINT);
+	hint(376,UI_CIRCLE_14,L("Cancelar","Cancel"),0xFFACA6);
+	right(MONO,1184,625,L("Cruceta para ajustar","D-pad to change"),SUB);
+}
+
+void ui_menu(const stim_library *l,int page,float focus,float seconds)
 {
 	gfx_begin();
 	gfx_scissor(0,0,1279,719);
-	if (page == CALIBRATE) { calibration(l); gfx_end(); gfx_flip(); return; }
+	if (page==CALIBRATE) { calibration(l); gfx_end(); gfx_flip(); return; }
 	backdrop(seconds);
 	brand(90,56);
 	char line[100];
-	snprintf(line,sizeof(line),"%s   /   %s",l->host,l->mode);
+	snprintf(line,sizeof line,"%s   /   %s   /   %s",l->host,l->mode,ui_profile(l->picture));
 	right(MONO,1190,65,line,SUB);
-	int picture = page == PICTURE, sel = picture ? l->picture : l->selected;
-	int count = picture ? 5 : l->count;
-	int first = count <= 5 ? 0 : sel <= 2 ? 0 : sel >= count-3 ? count-5 : sel-2;
-	int y = 188;
-	if (!picture) {
-		const stim_entry *item = &l->item[sel];
-		gfx_alpha(45);
-		gfx_rrect(88,143,320,452,18,0,0);
-		gfx_alpha(128);
-		if (item->cover) gfx_image(item->cover,COVER_W,COVER_H,96,144,304,436);
-		else dusk(96,144,sel,item->source);
-		frame(96,144,304,436,2,0x8FAED8);
-	} else {
-		gfx_text(TITLE,90,141,L("Imagen","Picture"),PAPER);
-		gfx_text(UI,92,246,L("Se aplica al iniciar\nla transmisión.","Applied when the\nstream starts."),SUB);
-		gfx_text(UI,92,390,description(sel),MINT);
-	}
-	gfx_text(UI,470,128,picture ? L("Perfil de vídeo","Video preset") : L("Biblioteca","Library"),PAPER);
-	snprintf(line,sizeof(line),"%02d / %02d",sel+1,count);
-	right(MONO,1182,133,line,SUB);
-	// Keep a moving cursor inside its row: fast scrolls never leave the label without contrast.
-	float delta = focus - sel;
-	int shift = (int)(10*(delta < -1 ? -1 : delta > 1 ? 1 : delta));
-	for (int row=0; row<5 && first+row<count; row++) {
-		int i=first+row, active=i==sel, top=y+row*80;
-		const char *name=picture ? ui_profile(i) : l->item[i].name;
-		const char *tag=picture ? "" : l->item[i].source;
-		if (active) {
-			gfx_rrect(448,top+shift,744,72,18,PAPER,0xD7F3F9);
-			gfx_rrect(462,top+18+shift,7,36,3,0x146B76,0x146B76);
-		} else {
-			gfx_alpha(45);
-			gfx_rrect(448,top,744,72,18,0x1F365A,0x142848);
-			gfx_alpha(128);
+	if (page==PICTURE) settings(l);
+	else {
+		if (page==GRID) grid(l);
+		else library(l,focus);
+		if (l->notice) center(UI,640,618,l->notice,0xFFD3A9);
+		else {
+			hint(94,UI_CROSS_14,l->selected ? L("Jugar","Play") : L("Abrir","Open"),MINT);
+			hint(316,UI_SQUARE_14,L("Imagen","Picture"),0xFFBDE4);
+			hint(578,UI_TRIANGLE_14,L("Probar TV","Test TV"),MINT);
+			right(MONO,1184,625,page==GRID ? L("SELECT  Lista","SELECT  List") : L("SELECT  Mosaico","SELECT  Grid"),SUB);
 		}
-		int ty=top+(active ? shift : 0);
-		int width=678-gfx_text_width(MONO,tag)-(tag[0] ? 28 : 0);
-		fit(UI,486,ty+18,name,width,active ? INK : PAPER);
-		right(MONO,1164,ty+22,tag,active ? 0x264A69 : SUB);
-		if (picture && i==l->picture) gfx_icon_scaled(UI_CROSS_14,1126,ty+21,28,28,INK,INK);
-	}
-	if (l->notice) center(UI,640,618,l->notice,0xFFD3A9);
-	else if (picture) {
-		hint(94,UI_CROSS_14,L("Aplicar","Apply"),MINT);
-		hint(376,UI_CIRCLE_14,L("Cancelar","Cancel"),0xFFACA6);
-	} else {
-		hint(94,UI_CROSS_14,l->selected ? L("Jugar","Play") : L("Abrir","Open"),MINT);
-		hint(330,UI_SQUARE_14,L("Imagen","Picture"),0xFFBDE4);
-		hint(610,UI_TRIANGLE_14,L("Probar TV","Test TV"),MINT);
-		right(MONO,1184,625,ui_profile(l->picture),SUB);
 	}
 	gfx_end();
 	gfx_flip();

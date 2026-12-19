@@ -214,6 +214,24 @@ class VideoTests(unittest.TestCase):
             link.receive_pad(sock, {}, pad, Mock(), "192.168.10.2")
         pad.update.assert_not_called()
 
+    def test_extended_tuning_and_host_caps(self):
+        play = self.stream_factory()
+        for profile, name in (("q5","composite"), ("q6","adaptive")):
+            self.assertEqual(play("play 7 640x448 " + profile).picture, name)
+        normal = play("play ffffffff 640x448 p500 k10")
+        self.assertEqual((normal.picture,normal.fps,normal.rate), ("composite",30,5_500_000))
+        boost = play("play 0123abc4 640x448 p611 k10")
+        self.assertEqual((boost.picture,boost.fps,boost.rate), ("adaptive",60,6_200_000))
+        self.assertTrue(boost.boost)
+        self.assertFalse(boost.interpolate)
+        pal = play("play 2 640x512 l p522 k10")
+        self.assertEqual((pal.fps,pal.rate,pal.letterbox,pal.interpolate), (50,4_500_000,True,True))
+        self.assertEqual(play("play 3 640x448 p003 k10").rate,3_500_000)
+        self.assertEqual(play("play 4 640x448 p611 k5").rate,3_100_000)
+        self.assertEqual(play("play 5 1280x720 p621").fps,30)
+        self.assertEqual(play("play 6 640x448 p999").picture,"balanced")
+        self.assertFalse(play("play 7 640x448").interpolate)
+
     def test_pacing_token_for_slow_ethernet(self):
         play = self.stream_factory()
         self.assertEqual(play("play 7 1280x720 k10").rate, 5_500_000)

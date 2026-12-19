@@ -52,15 +52,22 @@ with tempfile.TemporaryDirectory() as t:
     subprocess.run(["gcc","-std=c99","-O2",LINK/"tools/menu_trace.c",LINK/"menu.c","-lm","-o",exe],check=True)
     checks = 0
     for en in range(2):
-        for page in range(4):
-            for i in range(6 if page==0 else 5 if page==1 else 1):
-                run = subprocess.run([exe,str(i if page==0 else 0),str(page),str(i if page==1 else 0),str(en)],
+        for page in range(5):
+            for i in range(6 if page in (0,3) else 12 if page==1 else 1):
+                sel = i if page in (0,3) else 0
+                preset = i%7 if page==1 else 0
+                setting = 0 if i<7 else 1 if i<10 else 2
+                motion = (i-7)%3 if setting==1 else 0
+                budget = (i-9)%4 if setting==2 else 0
+                hz = 50 if i==8 else 0 if i==4 and page==1 else 60
+                run = subprocess.run([exe, *map(str,(sel,page,preset,en,setting,motion,budget,hz))],
                                      cwd=root,capture_output=True,text=True,check=True)
                 checks += 1
-                if not en and i==(2 if page==1 else 0):
-                    img = render(run.stdout, root)
-                    name = ["menu","imagen","patron","inicio"][page]
-                    img.save(OUT/f"{name}.png")
-                    if page==0:
-                        img.resize((640,448),Image.Resampling.BILINEAR).resize((800,450)).save(OUT/"menu-sd.png")
+                if en or (page==1 and i not in (5,9)) or (page!=1 and i!=0):
+                    continue
+                img = render(run.stdout, root)
+                name = ["menu","imagen" if i==5 else "ritmo","patron","mosaico","inicio"][page]
+                img.save(OUT/f"{name}.png")
+                if page in (0,1,3):
+                    img.resize((640,448),Image.Resampling.BILINEAR).resize((800,450)).save(OUT/f"{name}-sd.png")
     print(f"{checks} menu states passed, atlas and VRAM checks OK")

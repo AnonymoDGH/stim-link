@@ -228,7 +228,8 @@ static void play(void) // one stream: until the PC ends it, or the user leaves (
 	nav_source src;
 	nav_stats st = {0};
 	const video_info *vi = video_get();
-	int r = nav_net_open_profile(host_ip, VIDEO_PORT, stream_kbs, vi->width, vi->height, vi->letterbox, lib.picture, &src);
+	int r = nav_net_open_tuned(host_ip, VIDEO_PORT, stream_kbs, vi->width, vi->height, vi->letterbox,
+	                            lib.picture, lib.motion, lib.budget, &src);
 	if (r < 0) {
 		lib.notice=L("No hay vídeo. Comprueba el servidor del PC.","Video unavailable. Check the PC server.");
 		logf_("link: no stream from the PC (%d)\n", r);
@@ -381,40 +382,60 @@ static void cover_start(int index)
 
 static int menu(void)
 {
-	int page=HOME, previous=lib.picture;
+	static int view=HOME;
+	int page=view, prev_picture=lib.picture, prev_motion=lib.motion, prev_budget=lib.budget;
 	float focus=lib.selected;
-	clock_t t0=clock(), last=t0, changed=t0, repeat=t0;
+	clock_t t0=clock(),last=t0,changed=t0,repeat=t0;
 	edges(pad_buttons());
 	for (;;) {
 		clock_t now=clock();
-		unsigned b=pad_buttons(), p=edges(b);
+		unsigned b=pad_buttons(), p=edges(b), move=p;
 		if (leave_combo(b)) return -1;
 		if (art_done && art_id>=0) cover_finish();
 		if (now-t0>3*CLOCKS_PER_SEC) lib.notice=NULL;
-		if (page==HOME && (p & PAD_SQUARE)) {
-			page=PICTURE; previous=lib.picture; lib.notice=NULL; focus=lib.picture;
-		} else if (page==HOME && (p & PAD_TRIANGLE)) {
+		unsigned dirs=PAD_UP|PAD_LEFT|PAD_DOWN|PAD_RIGHT;
+		if (p & dirs) repeat=now+CLOCKS_PER_SEC*4/10;
+		else if ((b & dirs) && now>=repeat) { move|=b & dirs; repeat=now+CLOCKS_PER_SEC/7; }
+		int x=!!(move&PAD_RIGHT)-!!(move&PAD_LEFT);
+		int y=!!(move&PAD_DOWN)-!!(move&PAD_UP);
+		if (page==PICTURE || page==CALIBRATE) {
+			if (p & (PAD_CIRCLE|PAD_CROSS)) {
+				if (page==PICTURE && (p&PAD_CIRCLE)) {
+					lib.picture=prev_picture; lib.motion=prev_motion; lib.budget=prev_budget;
+				}
+				page=view;
+			} else if (page==PICTURE) {
+				lib.setting=ui_move(lib.setting,y,lib.hz ? 3 : 1);
+				if (lib.setting==0) lib.picture=(lib.picture+x+7)%7;
+				if (lib.setting==1) lib.motion=(lib.motion+x+3)%3;
+				if (lib.setting==2) lib.budget=(lib.budget+x+4)%4;
+			}
+		} else if (p&PAD_SQUARE) {
+			prev_picture=lib.picture; prev_motion=lib.motion; prev_budget=lib.budget;
+			lib.setting=0; page=PICTURE; lib.notice=NULL;
+		} else if (p&PAD_TRIANGLE) {
 			page=CALIBRATE; lib.notice=NULL;
-		} else if (page!=HOME && (p & (PAD_CIRCLE|PAD_CROSS))) {
-			if (page==PICTURE && (p & PAD_CIRCLE)) lib.picture=previous;
-			page=HOME; focus=lib.selected;
-		} else if (page!=CALIBRATE) {
-			if (page==HOME && (p & PAD_CROSS)) return lib.selected;
-			unsigned dirs=PAD_UP|PAD_LEFT|PAD_DOWN|PAD_RIGHT, move=p;
-			if (p & dirs) repeat=now+CLOCKS_PER_SEC*4/10;
-			else if ((b & dirs) && now>=repeat) { move |= b & dirs; repeat=now+CLOCKS_PER_SEC/7; }
-			int delta=(move & (PAD_DOWN|PAD_RIGHT) ? 1 : 0)-(move & (PAD_UP|PAD_LEFT) ? 1 : 0);
-			if (p & PAD_L1) delta=-5;
-			if (p & PAD_R1) delta=5;
-			int *index=page==HOME ? &lib.selected : &lib.picture;
-			int next=ui_move(*index,delta,page==HOME ? lib.count : 5);
-			if (*index!=next) { changed=now; *index=next; lib.notice=NULL; }
+		} else if (p&PAD_SELECT) {
+			page=view=view==HOME ? GRID : HOME;
+			changed=now; lib.notice=NULL;
+		} else {
+			if (p&PAD_CROSS) return lib.selected;
+			int delta=page==GRID ? (y ? 3*y : x) : (y ? y : x);
+			if (p&PAD_L1) delta=page==GRID ? -6 : -5;
+			if (p&PAD_R1) delta=page==GRID ? 6 : 5;
+			int next=ui_move(lib.selected,delta,lib.count);
+			if (next!=lib.selected) { changed=now; lib.selected=next; lib.notice=NULL; }
 		}
-		int sel=page==PICTURE ? lib.picture : lib.selected;
 		float dt=(float)(now-last)/CLOCKS_PER_SEC;
-		focus+=(sel-focus)*(dt>0.05f ? 1.0f : dt*19);
+		focus+=(lib.selected-focus)*(dt>0.05f ? 1.0f : dt*19);
 		last=now;
-		if (page==HOME && now-changed>CLOCKS_PER_SEC/3) cover_start(sel);
+		if (page==view && now-changed>CLOCKS_PER_SEC/3 && art_id<0) {
+			cover_start(lib.selected);
+			if (view==GRID) {
+				int first=lib.selected/6*6;
+				for (int i=first; art_id<0 && i<first+6 && i<lib.count; i++) cover_start(i);
+			}
+		}
 		ui_menu(&lib,page,focus,(float)(now-t0)/CLOCKS_PER_SEC);
 	}
 }
@@ -485,6 +506,7 @@ int main(void)
 	// Keep the local landscape by default. Optional Windows wallpaper uses the cover worker.
 	tried[0]=!atoi(ini_get(&cfg,"ui","fondo_pc","0"));
 	lib.host=host;
+	lib.hz=vi->hd ? 0 : vi->pal ? 50 : 60;
 	lib.mode=vi->hd ? "720p" : vi->pal ? "576i" : "480i";
 	int speed=net_mbps();
 	stream_kbs=atoi(ini_get(&cfg,"link","kbs","0"));

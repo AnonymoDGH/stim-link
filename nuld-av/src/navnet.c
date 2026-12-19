@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "netring.h"
+#include "request.h"
 #include "nuldav.h"
 
 static SifRpcClientData_t cd;
@@ -78,22 +79,16 @@ int nav_net_open_size(unsigned int ip, int port, int kbs, int w, int h, int lett
 
 int nav_net_open_profile(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, nav_source *src)
 {
-	// the fast path; plain TCP if the module can't hook the Ethernet driver (smap.irx instead of the modular one).
-	// The number after play tells this request from the last one's repeats: the IOP says it again until the stream
-	// starts, and the server must not take those for a new stream. The tokens after it ask livesrv.py/link.py for
-	// the SD stream size and letterbox; servers that only read parts[2] ignore them and send their default 720p.
+	return nav_net_open_tuned(ip,port,kbs,w,h,letterbox,preset,0,0,src);
+}
+
+int nav_net_open_tuned(unsigned int ip, int port, int kbs, int w, int h, int letterbox, int preset, int motion, int budget, nav_source *src)
+{
 	char req[44];
 	u32 once;
 	__asm__ volatile("mfc0 %0, $9" : "=r"(once));
 	if (w <= 0 || h <= 0) w = 1280, h = 720;
-	static const char *const opts[] = {"", " q1", " q2", " q3", " q4"};
-	if ((unsigned)preset >= sizeof(opts) / sizeof(opts[0])) return -2;
-	// k10 = 1000 KiB/s, rounded down. Keep the whole RPC text within 43 bytes.
-	char cap[6] = "";
-	if (kbs >= 500 && kbs < 2600) snprintf(cap, sizeof cap, " k%d", kbs / 100);
-	if (snprintf(req, sizeof req, "fast %d play %u %dx%d%s%s%s\n", kbs, once, w, h,
-	             letterbox ? " l" : "", opts[preset], cap) >= (int)sizeof req)
-		return -2;
+	if (!stim_request(req, sizeof req, kbs, once, w, h, letterbox, preset, motion, budget)) return -2;
 	return start(ip, port, req, "play\n", src);
 }
 

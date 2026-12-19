@@ -492,7 +492,8 @@ def report(stats):
         last = n
 
 
-PICTURES = {"q1": "balanced", "q2": "detail", "q3": "smooth", "q4": "classic"}
+PICTURES = {"q1": "balanced", "q2": "detail", "q3": "smooth", "q4": "classic",
+            "q5": "composite", "q6": "adaptive"}
 
 
 def main():
@@ -533,11 +534,13 @@ def main():
     threading.Thread(target=report, args=(stats,), daemon=True).start()
 
     def make_live(what):
-        """One stream per PS2 request. "play [once] [WxH] [l] [q1..q4] [k5..k25]": Stim Link asks for 640x448 / 640x512 on SD
+        """One stream per PS2 request. "play [once] [WxH] [l] [q1..q6 | pXYZ] [k5..k25]": Stim Link asks for 640x448 / 640x512 on SD
         outputs and adds l for 4:3 TVs; an older PS2 (or none of those tokens) gets 1280x720 as before."""
         vv = argparse.Namespace(**vars(v))
         vv.picture = a.picture
         vv.size, vv.letterbox = (1280, 720), False
+        motion = budget = 0
+        pace = None
         for tok in what.split()[1:]:
             m = re.fullmatch(r"(\d+)x(\d+)", tok)
             if m:
@@ -546,16 +549,32 @@ def main():
                     vv.size = sz
             elif re.fullmatch(r"k[0-9]{1,2}", tok) and 5 <= int(tok[1:]) <= 25:
                 # Leave bandwidth for PS2V overhead, audio, retries and pad traffic.
-                vv.rate = min(vv.rate, int(tok[1:]) * 550_000)
+                pace = int(tok[1:])
+            elif re.fullmatch(r"p[0-6][0-2][0-3]", tok):
+                # Compact RPC option: preset, timing and bitrate. p000 keeps host settings.
+                vv.picture = PICTURES.get("q" + tok[1], a.picture)
+                motion, budget = int(tok[2]), int(tok[3])
             elif tok in PICTURES:
                 vv.picture = PICTURES[tok]
             elif tok == "l":
                 vv.letterbox = True
         # PAL fields arrive at 50 Hz: two fields per picture at 25 fps.
-        vv.fps = getattr(v, "fps", None) or (25 if vv.size == (640, 512) else 30)
+        sd = vv.size[0] == 640
+        base = 25 if vv.size == (640, 512) else 30
+        vv.fps = getattr(v, "fps", None) or base
+        vv.interpolate = False
+        vv.boost = sd and budget == 1
+        if sd and motion and not getattr(v, "fps", None):
+            vv.fps = 2 * base
+            vv.interpolate = motion == 2
+        if pace:
+            vv.rate = min(vv.rate, pace * (620_000 if vv.boost else 550_000))
+        if sd and budget >= 2:
+            vv.rate = min(vv.rate, 4_500_000 if budget == 2 else 3_500_000)
         if a.no_letterbox:
             vv.letterbox = False
-        print(f"link: video {vv.size[0]}x{vv.size[1]}{' letterbox' if vv.letterbox else ''} {vv.picture}", flush=True)
+        print(f"link: video {vv.size[0]}x{vv.size[1]}{' letterbox' if vv.letterbox else ''} {vv.picture} "
+              f"{vv.fps} fps{' (temporal x2)' if vv.interpolate else ''}", flush=True)
         return livesrv.Live(vv)
 
     fastsrv.serve(a.port, make_live, "link video", allowed_ip=a.client)

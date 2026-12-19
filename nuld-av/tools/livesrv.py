@@ -57,7 +57,12 @@ BEHIND = 20
 HIGH = getattr(subprocess, "HIGH_PRIORITY_CLASS", 0)
 
 
-PICTURES = ("balanced", "detail", "smooth", "classic")
+PICTURES = ("balanced", "detail", "smooth", "classic", "composite", "adaptive")
+
+
+def capture_fps(a):
+    """A generated stream has two output samples for every captured frame."""
+    return a.fps // 2 if getattr(a, "interpolate", False) else a.fps
 
 
 def parse_rate(value):
@@ -78,7 +83,8 @@ def video_rate(a, width):
     # MPEG-2 budget, before PS2V side data (~6%), MP2, UDP overhead, feedback and retries.
     # Leave room for bursts on 10 Mbit/s half duplex in SD. HD assumes the 2600 KiB/s fast path.
     bits = a.rate if isinstance(a.rate, int) else parse_rate(a.rate)
-    return min(bits, 5_500_000 if width == 640 else 16_000_000)
+    sd_limit = 6_200_000 if getattr(a, "boost", False) else 5_500_000
+    return min(bits, sd_limit if width == 640 else 16_000_000)
 
 
 def video_options(a, size, letterbox):
@@ -107,7 +113,10 @@ def video_options(a, size, letterbox):
     # On the HD 520 the VPP downscale to SD lost fine grid lines even in HQ mode.
     # Keep the zero-copy path for HD, and for smooth / classic on CPU-bound PCs.
     use_vpp = picture in ("smooth", "classic") or (picture == "balanced" and w == 1280)
-    if qsv and getattr(a, "grab", "gdigrab") == "ddagrab" and not letterbox and use_vpp:
+    interpolate = getattr(a, "interpolate", False)
+    if interpolate and (w != 640 or a.fps not in (50, 60)):
+        raise ValueError("temporal interpolation requires SD at 50 or 60 Hz")
+    if qsv and getattr(a, "grab", "gdigrab") == "ddagrab" and not letterbox and use_vpp and not interpolate:
         # No readback. Without explicit RGB input, HD 520 VPP produced 601 even with out_color_matrix;
         # forcing PC range here also compressed the levels twice (black 29, white 218).
         mode = {"balanced": "hq", "smooth": "low_power", "classic": "auto"}[picture]
@@ -119,13 +128,27 @@ def video_options(a, size, letterbox):
     # D3D11 VPP can silently skip detail enhancement. For detail and letterbox, filter on
     # the CPU even with Quick Sync, then pass NV12 to the hardware encoder.
     kernel, amount = {"balanced": ("bicubic", 0.12), "detail": ("lanczos", 0.18),
-                      "smooth": ("bicubic", -0.20), "classic": ("bilinear", 0)}[picture]
+                      "smooth": ("bicubic", -0.20), "classic": ("bilinear", 0),
+                      "composite": ("bicubic", 0), "adaptive": ("spline", 0)}[picture]
     flags = kernel if picture == "classic" else kernel + "+accurate_rnd+full_chroma_inp"
     vf = (f"scale={w}:{ch}:flags={flags}:in_range=pc:out_color_matrix=bt709:out_range=tv,"
           "format=yuv420p")
     if amount:
         # Luma only, before adding black bars. Keep edge overshoot within video levels.
         vf += f",unsharp=3:3:{amount}:3:3:0,limiter=16:235:1"
+    if picture == "composite":
+        # Preserve horizontal luma edges, soften alternating TV lines and reduce horizontal
+        # colour ringing. Unity DC gain (sum 16 on Y, 8 on Cb/Cr). Do this before padding.
+        vf += (",convolution=0m='0 1 0 -1 16 -1 0 1 0':0rdiv=0.0625:"
+               "1m='0 0 0 1 6 1 0 0 0':1rdiv=0.125:2m='0 0 0 1 6 1 0 0 0':2rdiv=0.125,"
+               "limiter=16:235:1")
+    elif picture == "adaptive":
+        # CAS only on luma: sharpening Cb/Cr accentuates colour bleed on composite.
+        vf += ",cas=strength=0.28:planes=1,limiter=16:235:1"
+    if interpolate:
+        # This filter works on progressive PC frames, before PS2 interlacing. The
+        # 2x midpoint uses a temporal blend except across detected scene changes.
+        vf += f",framerate=fps={a.fps}:scene=7:flags=scd"
     if letterbox:
         vf += f",pad={w}:{h}:0:{h // 8}:black"
     if qsv:
@@ -180,22 +203,23 @@ class Live:
 
     def spawn(self):
         a = self.a
+        fps = capture_fps(a)
         gpu, vf, enc = video_options(a, self.size, self.letterbox)
         if gpu:
             src = ["-init_hw_device", "d3d11va=dx", "-init_hw_device", "qsv=qs@dx", "-filter_hw_device", "dx",
-                   "-filter_complex", f"ddagrab=framerate={a.fps}:draw_mouse=1,{vf}"]
+                   "-filter_complex", f"ddagrab=framerate={fps}:draw_mouse=1,{vf}"]
         elif getattr(a, "grab", "gdigrab") == "ddagrab":
-            src = ["-f", "lavfi", "-i", f"ddagrab=framerate={a.fps}:draw_mouse=1",
+            src = ["-f", "lavfi", "-i", f"ddagrab=framerate={fps}:draw_mouse=1",
                    "-map", "0:v", "-vf", "hwdownload,format=bgra," + vf]
         else:
-            src = ["-f", "gdigrab", "-framerate", str(a.fps), "-draw_mouse", "1"]
+            src = ["-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1"]
             if getattr(a, "region", None):
                 x, y, size = a.region.split(",")
                 src += ["-offset_x", x, "-offset_y", y, "-video_size", size]
             src += ["-i", f"title={a.title}" if getattr(a, "title", None) else "desktop",
                     "-map", "0:v", "-vf", vf]
         self.ffmpeg = subprocess.Popen(
-            ["ffmpeg", "-loglevel", "error", "-fflags", "nobuffer", *src,
+            ["ffmpeg", "-loglevel", "error", "-fflags", "nobuffer", "-filter_threads", "2", *src,
              *enc, "-flush_packets", "1", "-f", "mpeg2video", "-"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, creationflags=HIGH)
         # the Windows build if it is there (tools/build_psvpack.bat): through WSL's pipes a picture took ~30 ms more
@@ -321,7 +345,7 @@ class Live:
 
 def add_args(ap):
     ap.add_argument("--picture", choices=PICTURES, default="balanced",
-                    help="balanced, detail (more CPU), smooth (softer edges), classic (legacy scaler)")
+                    help="balanced, detail, smooth, classic, composite (RCA) or adaptive (luma CAS)")
     ap.add_argument("--rate", type=parse_rate, default="12M",
                     help="video budget (default 12M; capped at 5.5M SD / 16M HD)")
     ap.add_argument("--fps", type=int, default=30, choices=(24, 25, 30))

@@ -59,5 +59,14 @@ int iop_init(void) { return iop_load() && usb_wait(); }
 unsigned pad_buttons(void) // pressed = 1 (buttons are active-low, nhddl src/pad.c:35)
 {
 	struct padButtonStatus b;
-	return padRead(0, 0, &b) != 0 ? (0xffff ^ b.btns) & 0xffff : 0;
+	if (!padRead(0, 0, &b)) return 0;
+	unsigned buttons=(0xffff ^ b.btns)&0xffff;
+	// Only the menu calls this helper. Leave the in-game analog axes untouched.
+	if ((b.mode>>4)==7 && !(buttons&(PAD_LEFT|PAD_RIGHT|PAD_UP|PAD_DOWN))) {
+		int x=(int)b.ljoy_h-128, y=(int)b.ljoy_v-128;
+		int ax=x<0 ? -x : x, ay=y<0 ? -y : y;
+		if (ax>ay && ax>66) buttons|=x<0 ? PAD_LEFT : PAD_RIGHT;
+		else if (ay>66) buttons|=y<0 ? PAD_UP : PAD_DOWN;
+	}
+	return buttons;
 }

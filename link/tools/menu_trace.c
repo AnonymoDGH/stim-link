@@ -70,7 +70,7 @@ static void dump(const char *name,const void *p,size_t size)
 
 int main(int argc,char **argv)
 {
-	assert(argc==5);
+	assert(argc==5 || argc==9);
 	assert(ui_move(0,-1,1)==0 && ui_move(0,1,1)==0);
 	assert(ui_move(2,5,6)==5 && ui_move(5,-5,6)==0);
 	assert(ui_move(1,1,25)==2 && ui_move(24,1,25)==24);
@@ -92,7 +92,11 @@ int main(int argc,char **argv)
 		.count=6,.selected=atoi(argv[1]),.picture=atoi(argv[3]),.host="192.168.10.1",.mode="480i"};
 	if (lang_en) strcpy(l.item[0].name,"Desktop");
 	int page=atoi(argv[2]);
-	if (page==3) ui_loading(1.25,"Conectando a la red...\nTV: 480i (SD NTSC 16:9)");
+	if (argc==9) {
+		l.setting=atoi(argv[5]); l.motion=atoi(argv[6]); l.budget=atoi(argv[7]); l.hz=atoi(argv[8]);
+		l.mode=l.hz==50?"576i":l.hz==60?"480i":"720p";
+	}
+	if (page==4) ui_loading(1.25,"Conectando a la red...\nTV: 480i (SD NTSC 16:9)");
 	else ui_menu(&l,page,page==PICTURE?l.picture:l.selected,1.25f);
 	return 0;
 }

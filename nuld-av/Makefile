@@ -23,7 +23,7 @@ src/mc.o: src/mc.s Makefile
 	$(EE_CC) -G0 -c $< -o $@
 
 src/nav.o: include/nuldav.h src/psvdec.h
-src/navnet.o: include/nuldav.h include/netring.h
+src/navnet.o: include/nuldav.h include/netring.h src/request.h
 src/psvdec.o: src/psvdec.h
 
 # the modules the example embeds

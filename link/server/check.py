@@ -22,9 +22,13 @@ def catalogue(host, port):
         conn.close()
 
 
-def stream(host, port, size, profile, letterbox=False, frames=30):
-    request = (f"fast 1000 play {time.monotonic_ns() & 0xffffffff} {size}"
-               f"{' l' if letterbox else ''} q{profile} k10\n").encode()
+def stream(host, port, size, profile, letterbox=False, frames=30, motion=0, budget=0):
+    once = time.monotonic_ns() & 0xffffffff
+    tuned = motion or budget
+    key = f"{once:08x}" if tuned else str(once)
+    option = f"p{profile}{motion}{budget}" if tuned else f"q{profile}"
+    request = (f"fast 1000 play {key} {size}"
+               f"{' l' if letterbox else ''} {option} k10\n").encode()
     if len(request) >= 44:
         raise ValueError("request longer than netring RPC field")
     expect = count = total = audio = 0
@@ -75,7 +79,9 @@ def stream(host, port, size, profile, letterbox=False, frames=30):
                     del buf[:length+8]
         finally:
             udp.send(b"X")
-    print(f"{size} q{profile} bars={letterbox}: {count} V, {audio} A, {total} bytes, {header[2]}/{header[3]} fps")
+    if motion and header[2:4] != ["50" if size == "640x512" else "60", "1"]:
+        raise ValueError(f"unexpected experimental frame rate: {header}")
+    print(f"{size} {option} bars={letterbox}: {count} V, {audio} A, {total} bytes, {header[2]}/{header[3]} fps")
 
 
 if __name__ == "__main__":
@@ -86,7 +92,10 @@ if __name__ == "__main__":
     opts = ap.parse_args()
     catalogue(opts.host,opts.port)
     if opts.video:
-        for i in range(1,5):
+        for i in range(1,7):
             stream(opts.host,opts.port,"640x448",i)
+        stream(opts.host,opts.port,"640x448",3,motion=1)
+        stream(opts.host,opts.port,"640x448",5,motion=2,budget=1)
         stream(opts.host,opts.port,"640x512",2,True)
+        stream(opts.host,opts.port,"640x512",6,True,motion=2,budget=2)
         stream(opts.host,opts.port,"1280x720",1)

@@ -46,6 +46,38 @@ class Options(unittest.TestCase):
             with self.assertRaises(argparse.ArgumentTypeError):
                 livesrv.parse_rate(rate)
 
+    def test_timing_and_limits(self):
+        for hz in (50,60):
+            a = SimpleNamespace(fps=hz, rate="12M", encoder="mpeg2_qsv", grab="ddagrab",
+                                picture="smooth", interpolate=True, boost=True)
+            gpu, vf, enc = livesrv.video_options(a,(640,512 if hz==50 else 448),False)
+            self.assertFalse(gpu)
+            self.assertIn(f"framerate=fps={hz}:scene=7:flags=scd",vf)
+            self.assertEqual(livesrv.capture_fps(a),hz//2)
+            self.assertEqual(enc[enc.index("-maxrate")+1],"6200000")
+            with self.assertRaises(ValueError):
+                livesrv.video_options(a,(1280,720),False)
+            a.interpolate=False
+            self.assertEqual(livesrv.capture_fps(a),hz)
+            self.assertTrue(livesrv.video_options(a,(640,448),False)[0])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires FFmpeg")
+    def test_temporal_midpoint(self):
+        # Small brightness steps, then a hard scene change. Verify actual interpolated
+        # samples between frames and the absence of an artificial grey cross-fade at the cut.
+        w,h=64,48
+        values=[64,70,76,82,192,198,204,210]
+        raw=b"".join(bytes([v])*(w*h)+bytes([128])*(w*h//2) for v in values)
+        a=SimpleNamespace(fps=60,rate="5M",interpolate=True)
+        _,vf,_=livesrv.video_options(a,(640,448),False)
+        blend=vf.split(",framerate=")[-1]
+        out,_=run(["ffmpeg","-v","error","-f","rawvideo","-pix_fmt","yuv420p","-s","64x48","-r","30",
+                   "-i","-","-vf","framerate="+blend,"-f","rawvideo","-"],raw)
+        samples=list(out[::w*h*3//2])
+        self.assertGreaterEqual(len(samples),14)
+        self.assertIn(67,samples)
+        self.assertFalse(any(85 < v < 190 for v in samples),samples)
+
     def test_encoder_contract(self):
         for encoder in ("mpeg2video", "mpeg2_qsv"):
             for picture in livesrv.PICTURES:

@@ -10,11 +10,11 @@ typedef struct {
 
 typedef struct {
 	stim_entry item[STIM_MAX + 1]; // 0 = desktop
-	int count, selected, picture;
+	int count, selected, picture, motion, budget, setting, hz;
 	const char *host, *mode, *notice;
 } stim_library;
 
-enum { HOME, PICTURE, CALIBRATE };
+enum { HOME, PICTURE, CALIBRATE, GRID };
 void ui_loading(float seconds, const char *message);
 void ui_menu(const stim_library *lib, int page, float focus, float seconds);
 const char *ui_profile(int i);

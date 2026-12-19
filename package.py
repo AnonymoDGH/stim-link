@@ -28,9 +28,9 @@ def main():
         copy(file.relative_to(ROOT))
     copy("dist/link.elf","PS2/APPS/StimLink/link.elf")
     copy("link/title.cfg","PS2/APPS/StimLink/title.cfg")
-    for img in ("menu-sd","imagen","patron","inicio"):
+    for img in ("menu-sd","imagen","patron","inicio","mosaico-sd","ritmo-sd"):
         copy(f"dist/{img}.png",f"preview/{img}.png")
-    subprocess.run(["gcc","-O2","-Wall","-static","-o",APP/"nuld-av/tools/psvpack.exe",
+    subprocess.run(["gcc","-O2","-Wall","-static","-Wl,--no-insert-timestamp","-o",APP/"nuld-av/tools/psvpack.exe",
                     ROOT/"nuld-av/tools/psvpack.c"],check=True)
     # Only tracked sources. Do not bundle a local config, covers, captured frames, the Git directory or logs.
     tracked = subprocess.check_output(["git","ls-files","-z"],cwd=ROOT).decode().split("\0")

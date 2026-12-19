@@ -15,9 +15,10 @@ Al terminar, cierra el servidor con Ctrl+C. Si lo arrancaste en segundo plano, t
 
 | Acción | Control |
 | --- | --- |
-| Elegir o avanzar cinco entradas | Cruceta o L1 / R1 |
+| Elegir juego o cambiar de página | Cruceta o stick izquierdo; L1 / R1 para cinco juegos en lista o seis en mosaico |
+| Cambiar entre lista y mosaico | SELECT |
 | Abrir un juego o aplicar un ajuste | Cruz |
-| Perfil de imagen para la próxima transmisión | Cuadrado |
+| Ajustar imagen | Cuadrado; arriba/abajo para elegir la fila e izquierda/derecha para cambiar el valor |
 | Comprobar recorte, niveles de gris, color y proporciones | Triángulo |
 | Cancelar o cerrar la prueba de TV | Círculo |
 | Volver de la transmisión al menú | L1 + L2 + R1 + R2 + Triángulo |
@@ -33,6 +34,15 @@ En juego: Cruz = A, Círculo = B, Cuadrado = X y Triángulo = Y. L2 y R2 son dig
 - **Movimiento:** suaviza bordes; usa la ruta rápida de GPU cuando es posible. No aumenta los FPS.
 - **Clásico:** referencia con escalado básico. Sigue usando las correcciones de color y los límites de transmisión actuales.
 
+- **Compuesto:** filtro para el cable amarillo. Suaviza la variación entre líneas y las transiciones de color, con un refuerzo horizontal leve del brillo.
+- **Adaptativo:** escalado spline y nitidez adaptativa al contraste (CAS) sobre luminancia. Puede acentuar los bloques de compresión.
+
+**Para vídeo compuesto NTSC**, empieza por Compuesto, Normal 30 y Auto. Compara con Adaptativo a la misma cadencia si el texto se ve blando. La entrada amarilla sigue recibiendo 480i aunque la TV pueda mostrar 720p. El blanco y el rojo son de audio. Para 720p se necesita una ruta de vídeo compatible desde la PS2, por ejemplo un cable de componentes YPbPr conectado a una entrada que acepte ese modo.
+
+En SD, la segunda fila permite elegir **Normal** (30 NTSC o 25 PAL), **Captura directa** (objetivo de 60 o 50 muestras por segundo) o **Interpolación** (30→60 o 25→50 en el PC). Los dos últimos modos son experimentales. La salida sigue entrelazada, con un campo por muestra a la cadencia alta. La interpolación usa [framerate de FFmpeg](https://ffmpeg.org/ffmpeg-filters.html#framerate) para mezclar imágenes consecutivas y detectar cortes de escena. No emplea IA ni DLSS. Puede añadir estelas, latencia y más compresión por cuadro. La captura directa depende de los recursos disponibles y de la cadencia del juego. Si el servidor fija `--fps`, prevalece el valor del PC.
+
+En la tercera fila, **Auto** limita el vídeo SD a 5,5 Mbit/s; **6,2** permite probar más detalle si la red lo sostiene. **4,5** y **3,5** dejan más margen para los reenvíos. El tope real también depende de `--rate` y del ritmo de red. Se aplica con Cruz y se descartan los cambios con Círculo. En HD solo se ajusta el perfil. Actualiza juntos el servidor y el ELF.
+
 El juego y la TV se benefician del modo Juego y del zoom desactivado. Si el círculo del patrón queda ovalado, revisa el formato de la TV y `aspecto`. Para leer texto en SD suele ayudar aumentar la interfaz dentro del juego.
 
 La PS2 no tiene EDID: se usa el ajuste de salida y pantalla de la consola y la región de la ROM. No se puede detectar el cable real ni la resolución máxima de la TV. `Full` se interpreta aquí como panorámico. **No fuerces 720p por vídeo compuesto.**
@@ -45,11 +55,11 @@ La PS2 no tiene EDID: se usa el ajuste de salida y pantalla de la consola y la r
 
 `[video] modo = auto | sd | 480i | 576i | 720p`. Para 720p necesitas componentes o adaptador compatible y una TV que acepte la señal. Si la pantalla queda negra con componentes, prueba a forzar SD. `aspecto = auto | 16:9 | 4:3` controla el formato SD: 16:9 anamórfico o bandas para 4:3. `--no-letterbox` ignora la indicación de bandas de un cliente antiguo. `[ui] idioma = es | en`, `fondo_pc = 1` usa el fondo del escritorio como portada. `[link] directo = 1` salta el menú al arrancar.
 
-El enlace de 10 Mbit/s usa un ritmo de transporte de 1000 KiB/s. Cuando NetMan desconoce la velocidad, se asumen 1000 KiB/s para SD y 2600 para HD. A 100 Mbit/s se usan 2600. `kbs = 0` selecciona esta política; manualmente admite 500–3000. El servidor limita el vídeo según el ritmo anunciado por el ELF y reserva margen para audio, datos PS2V y reenvíos. Límite MPEG-2: 5,5 Mbit/s en SD y 16 en HD (12 por defecto en HD), antes de reducirlo por red. No equivale al caudal total. Si hay cortes en la red directa, prueba `Iniciar.bat --rate 4M`. Sin Intel Quick Sync: `Iniciar.bat --grab gdigrab --encoder mpeg2video`. Otras opciones: `--fps 24|25|30`, `--no-audio`, `--picture balanced|detail|smooth|classic`.
+El enlace de 10 Mbit/s usa un ritmo de transporte de 1000 KiB/s. Cuando NetMan desconoce la velocidad, se asumen 1000 KiB/s para SD y 2600 para HD. A 100 Mbit/s se usan 2600. `kbs = 0` selecciona esta política; manualmente admite 500–3000. El servidor limita el vídeo según el ritmo anunciado por el ELF y reserva margen para audio, datos PS2V y reenvíos. Límite MPEG-2: 5,5 Mbit/s en SD (6,2 opcional) y 16 en HD (12 por defecto en HD), antes de reducirlo por red. No equivale al caudal total. Si hay cortes en la red directa, prueba `Iniciar.bat --rate 4M`. Sin Intel Quick Sync: `Iniciar.bat --grab gdigrab --encoder mpeg2video`. Otras opciones: `--fps 24|25|30`, `--no-audio`, `--picture balanced|detail|smooth|classic|composite|adaptive`.
 
 ## Cambios y comprobaciones
 
-- Menú nuevo: carátula individual bajo demanda, lista de cinco filas y hasta 24 juegos, prueba de TV, aviso de lanzamiento fallido y controles en español e inglés. El menú usa dos buffers de 32 bits en SD y 16 en HD. `preview/` en el paquete contiene aproximaciones en PC con los atlas reales y un catálogo de prueba.
+- Menú nuevo: carátula individual bajo demanda, lista de cinco filas o mosaico de seis entradas y hasta 24 juegos, prueba de TV, aviso de lanzamiento fallido y controles en español e inglés. El menú usa dos buffers de 32 bits en SD y 16 en HD. `preview/` en el paquete contiene aproximaciones en PC con los atlas reales y un catálogo de prueba.
 - Vídeo SD: dos buffers de 32 bits y una cadena DMA por imagen. Luminancia puntual, crominancia bilineal sin cortes entre bandas. Corregida la predicción diagonal de color. La imagen sigue siendo MPEG-2 I/P 4:2:0, BT.709 de rango limitado.
 - Red: se tolera el falso aviso de enlace caído si la pila funciona. Se validan los ACK, las peticiones y los datagramas. Los mensajes de la consola se guardan en `mass0:/link.txt`.
 - Pruebas en PC: `python link/server/test_link.py`, `python link/tools/preview.py` y `python nuld-av/tools/test_picture.py -v` (con `STIM_TEST_QSV=1` incluye Intel). La vista previa requiere GCC y Pillow. El patrón móvil de 30 imágenes a 640×448 dio 39,16 dB de PSNR Y con Equilibrado frente a 30,37 dB con Clásico en la prueba de Quick Sync. Se compara contra una referencia spline, antes de la salida de TV.
